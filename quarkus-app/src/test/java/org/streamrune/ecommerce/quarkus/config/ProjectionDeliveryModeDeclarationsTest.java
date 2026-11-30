@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import jakarta.enterprise.inject.Instance;
+import jakarta.enterprise.inject.spi.Bean;
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
@@ -192,6 +193,8 @@ class ProjectionDeliveryModeDeclarationsTest {
                   case "iterator" -> beans.iterator();
                   case "spliterator" -> beans.spliterator();
                   case "stream" -> beans.stream();
+                  case "handles" -> beans.stream().map(b -> handle(b)).toList();
+                  case "handlesStream" -> beans.stream().map(b -> handle(b));
                   case "isUnsatisfied" -> beans.isEmpty();
                   case "isAmbiguous" -> beans.size() > 1;
                   case "isResolvable" -> beans.size() == 1;
@@ -201,6 +204,43 @@ class ProjectionDeliveryModeDeclarationsTest {
                   case "toString" -> "Instance" + beans;
                   default ->
                       throw new UnsupportedOperationException("Instance." + method.getName());
+                });
+  }
+
+  /**
+   * A handle over a ready bean: discovery reads the bean's class from {@code getBean()} before it
+   * creates the bean with {@code get()}.
+   */
+  @SuppressWarnings("unchecked")
+  private static <T> Instance.Handle<T> handle(T bean) {
+    Bean<T> metadata =
+        (Bean<T>)
+            Proxy.newProxyInstance(
+                ProjectionDeliveryModeDeclarationsTest.class.getClassLoader(),
+                new Class<?>[] {Bean.class},
+                (proxy, method, args) ->
+                    switch (method.getName()) {
+                      case "getBeanClass" -> bean.getClass();
+                      case "hashCode" -> System.identityHashCode(proxy);
+                      case "equals" -> proxy == args[0];
+                      case "toString" -> "Bean[" + bean.getClass().getSimpleName() + "]";
+                      default ->
+                          throw new UnsupportedOperationException("Bean." + method.getName());
+                    });
+    return (Instance.Handle<T>)
+        Proxy.newProxyInstance(
+            ProjectionDeliveryModeDeclarationsTest.class.getClassLoader(),
+            new Class<?>[] {Instance.Handle.class},
+            (proxy, method, args) ->
+                switch (method.getName()) {
+                  case "get" -> bean;
+                  case "getBean" -> metadata;
+                  case "hashCode" -> System.identityHashCode(proxy);
+                  case "equals" -> proxy == args[0];
+                  case "toString" -> "Handle[" + bean.getClass().getSimpleName() + "]";
+                  default ->
+                      throw new UnsupportedOperationException(
+                          "Instance.Handle." + method.getName());
                 });
   }
 
