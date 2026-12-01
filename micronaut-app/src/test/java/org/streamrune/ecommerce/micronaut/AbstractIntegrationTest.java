@@ -13,10 +13,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * streamrune.event-store.schema.auto-initialize: true} in {@code application.yml}), as it does
  * outside the tests.
  *
- * <p>Because the container URL is identical for every subclass, Micronaut Test caches a single
- * application context across test classes — the embedded server, event store, crypto engine, and
- * projection runner are started once. Projection auto-discovery is left at its default (enabled) so
- * the {@code customers}/{@code products}/{@code orders} projections actually run.
+ * <p>The container is shared by every subclass, while each test class starts and stops an
+ * application context of its own, one after another ({@code application-test.yml} shortens the
+ * subscription lease so the next class's runners take over quickly). Projection auto-discovery is
+ * left at its default (enabled) so the {@code customers}/{@code products}/{@code orders}
+ * projections actually run.
  *
  * <p>{@code PER_CLASS} lifecycle is required for {@link TestPropertyProvider}: Micronaut Test reads
  * {@link #getProperties()} from a test instance constructed in {@code @BeforeAll}, which is only

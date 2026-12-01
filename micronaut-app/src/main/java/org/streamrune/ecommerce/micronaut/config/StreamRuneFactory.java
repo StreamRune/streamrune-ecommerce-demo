@@ -319,11 +319,12 @@ public class StreamRuneFactory {
    * two backends writing one aggregate would meet in version conflicts, retried and in the end
    * dead-lettered. A command holds its lock connection for its whole run and borrows a connection
    * of the application's pool for its load and its append, so the lock pool has the application
-   * pool's size, ten (Hikari's default, as the demo sets none): as many commands as the application
-   * pool serves at once. Each backend opens both pools, which together stay below PostgreSQL's
-   * {@code max_connections}. A command waits for its lock up to {@code streamrune.lock-timeout},
-   * and before that, when every connection of the lock pool is taken, up to ten seconds for one of
-   * them (the pool's connection timeout); either wait that runs out is a {@code LockException}.
+   * pool's size, {@code datasources.default.maximum-pool-size} (ten, Hikari's default, when unset):
+   * as many commands as the application pool serves at once. Each backend opens both pools, which
+   * together stay below PostgreSQL's {@code max_connections}. A command waits for its lock up to
+   * {@code streamrune.lock-timeout}, and before that, when every connection of the lock pool is
+   * taken, up to ten seconds for one of them (the pool's connection timeout); either wait that runs
+   * out is a {@code LockException}.
    *
    * <p>The framework's locker is {@code @Requires(missingBeans = AggregateLocker.class)}, so it
    * steps aside for this bean. The locker owns its pool, which Micronaut closes with it. The pool
@@ -336,9 +337,14 @@ public class StreamRuneFactory {
       @Value("${datasources.default.url}") String url,
       @Value("${datasources.default.username}") String username,
       @Value("${datasources.default.password}") String password,
+      @Value("${datasources.default.maximum-pool-size:10}") int applicationPoolSize,
       MeterRegistry meterRegistry) {
     return PgAdvisoryLocker.withDedicatedPool(
-        url, username, password, 10, new MicrometerMetricsTrackerFactory(meterRegistry));
+        url,
+        username,
+        password,
+        applicationPoolSize,
+        new MicrometerMetricsTrackerFactory(meterRegistry));
   }
 
   /**

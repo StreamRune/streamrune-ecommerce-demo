@@ -158,12 +158,13 @@ The lock timeout is the framework's `streamrune.lock-timeout`. The bus the frame
 public PgAdvisoryLocker aggregateLocker(
     @Value("${spring.datasource.url}") String url,
     @Value("${spring.datasource.username}") String username,
-    @Value("${spring.datasource.password}") String password) {
-  return PgAdvisoryLocker.withDedicatedPool(url, username, password, 10);
+    @Value("${spring.datasource.password}") String password,
+    @Value("${spring.datasource.hikari.maximum-pool-size:10}") int applicationPoolSize) {
+  return PgAdvisoryLocker.withDedicatedPool(url, username, password, applicationPoolSize);
 }
 ```
 
-What it costs: a connection per command in flight, from a pool of the locker's own, held from the lock to the end of the command, and the round trip that takes the lock. The command also borrows a connection of the application's pool for its load and its append, so the lock pool has the application pool's size, ten (Hikari's default) — the commands that pool serves at once, the saga's steps among them, up to four at once (Chapter 11, Step 6) — and an instance opens both pools, which together stay below PostgreSQL's `max_connections`. The Micronaut app keeps Hikari's ten as well. The Quarkus app takes its lock pool's size from `quarkus.datasource.jdbc.max-size` and sets that key to twenty in its `application.properties`: Quarkus' own default for it is fifty, which would give one Quarkus backend up to a hundred pooled connections, all of PostgreSQL's default `max_connections`. `withDedicatedPool` builds that pool, and the locker owns it: `destroyMethod = "close"` closes it with the context. Chapter 15 gives the pool a metrics tracker, so that its meters show how many of its connections the commands hold and how many commands wait for one. With one instance the lock works as the in-process one did; `streamrune.lock-timeout` bounds the wait for it all the same (`lock_timeout` in PostgreSQL), and Chapter 17 shows the second instance waiting for it. A command can wait once more before that: when every connection of the lock pool is taken, up to ten seconds for one of them, the pool's connection timeout that `withDedicatedPool` sets. Either wait that runs out is a `LockException` (Step 2b).
+What it costs: a connection per command in flight, from a pool of the locker's own, held from the lock to the end of the command, and the round trip that takes the lock. The command also borrows a connection of the application's pool for its load and its append, so the lock pool has the application pool's size, `spring.datasource.hikari.maximum-pool-size`, ten (Hikari's default) unless set — the commands that pool serves at once, the saga's steps among them, up to four at once (Chapter 11, Step 6) — and an instance opens both pools, which together stay below PostgreSQL's `max_connections`. Both keep all their connections open at rest, so each connection added to the key costs two per backend. The Micronaut app reads its application pool's size the same way, `datasources.default.maximum-pool-size`, ten unless set. The Quarkus app takes its lock pool's size from `quarkus.datasource.jdbc.max-size` and sets that key to twenty in its `application.properties`: Quarkus' own default for it is fifty, which would give one Quarkus backend up to a hundred pooled connections, all of PostgreSQL's default `max_connections`. `withDedicatedPool` builds that pool, and the locker owns it: `destroyMethod = "close"` closes it with the context. Chapter 15 gives the pool a metrics tracker, so that its meters show how many of its connections the commands hold and how many commands wait for one. With one instance the lock works as the in-process one did; `streamrune.lock-timeout` bounds the wait for it all the same (`lock_timeout` in PostgreSQL), and Chapter 17 shows the second instance waiting for it. A command can wait once more before that: when every connection of the lock pool is taken, up to ten seconds for one of them, the pool's connection timeout that `withDedicatedPool` sets. Either wait that runs out is a `LockException` (Step 2b).
 
 The whole class at the end of this chapter:
 
@@ -431,11 +432,12 @@ public class StreamRuneConfig {
    * two backends writing one aggregate would meet in version conflicts, retried and in the end
    * dead-lettered. A command holds its lock connection for its whole run and borrows a connection
    * of the application's pool for its load and its append, so the lock pool has the application
-   * pool's size, ten (Hikari's default, as the demo sets none): as many commands as the application
-   * pool serves at once. Each backend opens both pools, which together stay below PostgreSQL's
-   * {@code max_connections}. A command waits for its lock up to {@code streamrune.lock-timeout},
-   * and before that, when every connection of the lock pool is taken, up to ten seconds for one of
-   * them (the pool's connection timeout); either wait that runs out is a {@code LockException}.
+   * pool's size, {@code spring.datasource.hikari.maximum-pool-size} (ten, Hikari's default, when
+   * unset): as many commands as the application pool serves at once. Each backend opens both pools,
+   * which together stay below PostgreSQL's {@code max_connections}. A command waits for its lock up
+   * to {@code streamrune.lock-timeout}, and before that, when every connection of the lock pool is
+   * taken, up to ten seconds for one of them (the pool's connection timeout); either wait that runs
+   * out is a {@code LockException}.
    *
    * <p>The framework's in-process locker steps aside for this bean
    * ({@code @ConditionalOnMissingBean(AggregateLocker.class)}). The locker owns its pool, which
@@ -445,8 +447,9 @@ public class StreamRuneConfig {
   public PgAdvisoryLocker aggregateLocker(
       @Value("${spring.datasource.url}") String url,
       @Value("${spring.datasource.username}") String username,
-      @Value("${spring.datasource.password}") String password) {
-    return PgAdvisoryLocker.withDedicatedPool(url, username, password, 10);
+      @Value("${spring.datasource.password}") String password,
+      @Value("${spring.datasource.hikari.maximum-pool-size:10}") int applicationPoolSize) {
+    return PgAdvisoryLocker.withDedicatedPool(url, username, password, applicationPoolSize);
   }
 
   /**
