@@ -213,7 +213,7 @@ Create `gradle/libs.versions.toml` (copy from the real demo — only the key ali
 # build in settings.gradle.kts.
 streamrune = "1.0.0-alpha-SNAPSHOT"
 spring-boot = "4.1.1"
-spring-dependency-management = "1.1.6"
+spring-dependency-management = "1.1.7"
 jackson = "2.22.4"
 jakarta-validation = "3.0.2"
 assertj = "3.27.7"
