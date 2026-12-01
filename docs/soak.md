@@ -66,8 +66,9 @@ another; one of them leads the order-fulfillment saga and each process manager, 
 stand by.
 
 **The connection budget.** PostgreSQL allows 100 connections. A Spring backend opens two pools of
-ten (the application's and the lock's) and a few listener connections. The Quarkus backend sizes
-its lock pool after its application pool, `quarkus.datasource.jdbc.max-size`, which
+ten (the application's and the lock's, which follows the application's) and a few listener
+connections. The Quarkus backend sizes its lock pool after its application pool too,
+`quarkus.datasource.jdbc.max-size`, which
 `quarkus-app/src/main/resources/application.properties` sets to twenty (Quarkus' own default, 50,
 would put the three backends above 100), so the three hold at most about 90 connections.
 `--quarkus-pool-size` overrides the app's setting for a run.

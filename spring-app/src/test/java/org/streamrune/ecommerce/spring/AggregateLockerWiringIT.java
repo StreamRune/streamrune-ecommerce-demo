@@ -4,11 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.streamrune.core.AggregateLocker;
@@ -32,6 +34,8 @@ class AggregateLockerWiringIT extends AbstractIntegrationTest {
 
   @Autowired private MeterRegistry meterRegistry;
 
+  @Autowired private DataSource dataSource;
+
   @Test
   void theCommandBusLocksAnAggregateInPostgreSql() {
     assertThat(locker)
@@ -48,7 +52,9 @@ class AggregateLockerWiringIT extends AbstractIntegrationTest {
    */
   @Test
   void theLockPoolReportsItsConnectionsToMicrometer() throws Exception {
-    assertThat(lockPoolGauge("hikaricp.connections.max").value()).isEqualTo(10);
+    int applicationPoolSize = dataSource.unwrap(HikariDataSource.class).getMaximumPoolSize();
+    assertThat(applicationPoolSize).as("Hikari's default, as the app sets no size").isEqualTo(10);
+    assertThat(lockPoolGauge("hikaricp.connections.max").value()).isEqualTo(applicationPoolSize);
     assertThat(lockPoolGauge("hikaricp.connections.pending")).isNotNull();
     assertThat(meterRegistry.find("hikaricp.connections.timeout").tag("pool", LOCK_POOL).counter())
         .as("the waits for a lock connection that ran out")

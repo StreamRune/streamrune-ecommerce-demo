@@ -1299,11 +1299,12 @@ public class StreamRuneConfig {
    * two backends writing one aggregate would meet in version conflicts, retried and in the end
    * dead-lettered. A command holds its lock connection for its whole run and borrows a connection
    * of the application's pool for its load and its append, so the lock pool has the application
-   * pool's size, ten (Hikari's default, as the demo sets none): as many commands as the application
-   * pool serves at once. Each backend opens both pools, which together stay below PostgreSQL's
-   * {@code max_connections}. A command waits for its lock up to {@code streamrune.lock-timeout},
-   * and before that, when every connection of the lock pool is taken, up to ten seconds for one of
-   * them (the pool's connection timeout); either wait that runs out is a {@code LockException}.
+   * pool's size, {@code spring.datasource.hikari.maximum-pool-size} (ten, Hikari's default, when
+   * unset): as many commands as the application pool serves at once. Each backend opens both pools,
+   * which together stay below PostgreSQL's {@code max_connections}. A command waits for its lock up
+   * to {@code streamrune.lock-timeout}, and before that, when every connection of the lock pool is
+   * taken, up to ten seconds for one of them (the pool's connection timeout); either wait that runs
+   * out is a {@code LockException}.
    *
    * <p>The framework's in-process locker steps aside for this bean
    * ({@code @ConditionalOnMissingBean(AggregateLocker.class)}). The locker owns its pool, which
@@ -1322,10 +1323,15 @@ public class StreamRuneConfig {
       @Value("${spring.datasource.url}") String url,
       @Value("${spring.datasource.username}") String username,
       @Value("${spring.datasource.password}") String password,
+      @Value("${spring.datasource.hikari.maximum-pool-size:10}") int applicationPoolSize,
       MeterRegistry meterRegistry,
       StreamRuneTracing tracing) {
     return PgAdvisoryLocker.withDedicatedPool(
-            url, username, password, 10, new MicrometerMetricsTrackerFactory(meterRegistry))
+            url,
+            username,
+            password,
+            applicationPoolSize,
+            new MicrometerMetricsTrackerFactory(meterRegistry))
         .traced(tracing);
   }
 

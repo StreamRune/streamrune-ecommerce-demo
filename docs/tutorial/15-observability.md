@@ -352,10 +352,15 @@ public PgAdvisoryLocker aggregateLocker(
     @Value("${spring.datasource.url}") String url,
     @Value("${spring.datasource.username}") String username,
     @Value("${spring.datasource.password}") String password,
+    @Value("${spring.datasource.hikari.maximum-pool-size:10}") int applicationPoolSize,
     MeterRegistry meterRegistry,
     StreamRuneTracing tracing) {
   return PgAdvisoryLocker.withDedicatedPool(
-          url, username, password, 10, new MicrometerMetricsTrackerFactory(meterRegistry))
+          url,
+          username,
+          password,
+          applicationPoolSize,
+          new MicrometerMetricsTrackerFactory(meterRegistry))
       .traced(tracing);
 }
 ```
@@ -376,7 +381,7 @@ The pool's meters carry Hikari's names and the pool's name as their tag, `pool=s
 
 **What saturation looks like.** `active` stands at `max` and `pending` is above zero: every lock connection is held, and the next commands wait for one. A burst that drains within the ten seconds shows as a peak of `pending` and a longer `acquire`. One that does not shows in `timeout`: each of those commands fails its attempt with a `LockException`, the bus tries it again, and once its attempts are spent it is dead-lettered (Chapter 12, Step 2b; Chapter 14), so the dead-letter gauges of Step 2 rise with it. Alert on `pending` above zero for longer than a burst lasts, and on any `timeout`. A pool that saturates under the load it must carry is too small for it: size it, and the application's pool with it, for the commands each backend runs at once — the saga's steps among them, up to four at once (Chapter 11, Step 6) — below PostgreSQL's `max_connections` (Chapter 17). The application's own pool reports the same names under its own `pool` tag, which is why the query of Step 7 names the tag.
 
-> **Quarkus and Micronaut.** Both apps hand the locker the same tracker on the app's `MeterRegistry`: `StreamRuneProducer#aggregateLocker`, whose pool has the application pool's size, twenty, and `StreamRuneFactory#aggregateLocker`, whose pool has ten. Quarkus serves the meters at `/q/metrics` in Prometheus' format (`hikaricp_connections_active{pool="streamrune-advisory-lock"}`), Micronaut at `/metrics/hikaricp.connections.active`. The `AggregateLockerWiringIT` of each app checks the meters: the pool's size, the gauge of the waiting commands, the counter of the waits that ran out, and a held lock counted as an active connection.
+> **Quarkus and Micronaut.** Both apps hand the locker the same tracker on the app's `MeterRegistry`: `StreamRuneProducer#aggregateLocker`, whose pool has the application pool's size, twenty, and `StreamRuneFactory#aggregateLocker`, whose pool has the application pool's size, ten unless `datasources.default.maximum-pool-size` sets it. Quarkus serves the meters at `/q/metrics` in Prometheus' format (`hikaricp_connections_active{pool="streamrune-advisory-lock"}`), Micronaut at `/metrics/hikaricp.connections.active`. The `AggregateLockerWiringIT` of each app checks the meters: the pool's size, the gauge of the waiting commands, the counter of the waits that ran out, and a held lock counted as an active connection.
 
 ### Step 5: Create EventExplorerController
 
@@ -1872,11 +1877,12 @@ public class StreamRuneConfig {
    * two backends writing one aggregate would meet in version conflicts, retried and in the end
    * dead-lettered. A command holds its lock connection for its whole run and borrows a connection
    * of the application's pool for its load and its append, so the lock pool has the application
-   * pool's size, ten (Hikari's default, as the demo sets none): as many commands as the application
-   * pool serves at once. Each backend opens both pools, which together stay below PostgreSQL's
-   * {@code max_connections}. A command waits for its lock up to {@code streamrune.lock-timeout},
-   * and before that, when every connection of the lock pool is taken, up to ten seconds for one of
-   * them (the pool's connection timeout); either wait that runs out is a {@code LockException}.
+   * pool's size, {@code spring.datasource.hikari.maximum-pool-size} (ten, Hikari's default, when
+   * unset): as many commands as the application pool serves at once. Each backend opens both pools,
+   * which together stay below PostgreSQL's {@code max_connections}. A command waits for its lock up
+   * to {@code streamrune.lock-timeout}, and before that, when every connection of the lock pool is
+   * taken, up to ten seconds for one of them (the pool's connection timeout); either wait that runs
+   * out is a {@code LockException}.
    *
    * <p>The framework's in-process locker steps aside for this bean
    * ({@code @ConditionalOnMissingBean(AggregateLocker.class)}). The locker owns its pool, which
@@ -1895,10 +1901,15 @@ public class StreamRuneConfig {
       @Value("${spring.datasource.url}") String url,
       @Value("${spring.datasource.username}") String username,
       @Value("${spring.datasource.password}") String password,
+      @Value("${spring.datasource.hikari.maximum-pool-size:10}") int applicationPoolSize,
       MeterRegistry meterRegistry,
       StreamRuneTracing tracing) {
     return PgAdvisoryLocker.withDedicatedPool(
-            url, username, password, 10, new MicrometerMetricsTrackerFactory(meterRegistry))
+            url,
+            username,
+            password,
+            applicationPoolSize,
+            new MicrometerMetricsTrackerFactory(meterRegistry))
         .traced(tracing);
   }
 
