@@ -122,5 +122,9 @@ SELECT 'forward command stored after its saga''s compensation' AS violation,
  WHERE c.idempotency_key LIKE 'saga:fulfillment-%:episode:%:comp:%'
    AND f.idempotency_key LIKE 'saga:fulfillment-%'
    AND f.idempotency_key NOT LIKE 'saga:%:episode:%'
-   AND (SELECT max(o) FROM unnest(f.global_offsets) o)
-     > (SELECT min(o) FROM unnest(c.global_offsets) o);
+   AND (SELECT max(e.global_offset) FROM event_stream e
+         WHERE e.aggregate_type = f.aggregate_type AND e.aggregate_id = f.aggregate_id
+           AND e.version > f.final_version - f.event_count AND e.version <= f.final_version)
+     > (SELECT min(e.global_offset) FROM event_stream e
+         WHERE e.aggregate_type = c.aggregate_type AND e.aggregate_id = c.aggregate_id
+           AND e.version > c.final_version - c.event_count AND e.version <= c.final_version);
