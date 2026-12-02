@@ -40,6 +40,7 @@ class MoneyAndStockInvariantsQueriesIT {
   private static DataSource dataSource;
 
   private long offset;
+  private int commands;
 
   private final Map<String, Long> versions = new HashMap<>();
 
@@ -87,6 +88,7 @@ class MoneyAndStockInvariantsQueriesIT {
   @BeforeEach
   void emptyTheStore() throws Exception {
     offset = 0;
+    commands = 0;
     versions.clear();
     try (Connection conn = dataSource.getConnection();
         Statement st = conn.createStatement()) {
@@ -130,8 +132,15 @@ class MoneyAndStockInvariantsQueriesIT {
 
   private static final String NO_LINES = "{\"lines\":[]}";
 
-  /** A command of the inbox: its idempotency key and the offsets of the events it appended. */
-  private record Command(String idempotencyKey, long offset) {}
+  /**
+   * A command of the inbox: its idempotency key and the number of events it stored. Commands are
+   * stored in list order, each as one stream of its own, so a later command has later offsets.
+   */
+  private record Command(String idempotencyKey, int events) {
+    Command(String idempotencyKey) {
+      this(idempotencyKey, 1);
+    }
+  }
 
   private record Case(String name, String violation, List<Event> events, List<Command> commands) {}
 
@@ -242,8 +251,8 @@ class MoneyAndStockInvariantsQueriesIT {
                 "forward command stored after its saga's compensation",
                 List.of(),
                 List.of(
-                    new Command("saga:fulfillment-q-9:500:0", 10),
-                    new Command("saga:fulfillment-q-9:episode:1:comp:0", 5))))
+                    new Command("saga:fulfillment-q-9:episode:1:comp:0"),
+                    new Command("saga:fulfillment-q-9:500:0"))))
         .map(c -> Arguments.of(c.name(), c));
   }
 
@@ -282,8 +291,20 @@ class MoneyAndStockInvariantsQueriesIT {
     insert(order("q-ok-2", "OrderShipped", lines("p-ok-2")));
     insert(stock("p-ok-2", "ReservationConfirmed", "q-ok-2", 1));
     // A fulfillment saga whose forward commands all came before its compensation.
-    insert(new Command("saga:fulfillment-q-ok-3:3:0", 3));
-    insert(new Command("saga:fulfillment-q-ok-3:episode:1:comp:0", 9));
+    insert(new Command("saga:fulfillment-q-ok-3:3:0"));
+    insert(new Command("saga:fulfillment-q-ok-3:episode:1:comp:0"));
+    // A saga on the streams its commands share with others: the order stream holds an event
+    // before its forward command and the compensation's event after it; the product stream holds
+    // the forward command's event and then one stored after the compensation.
+    insert(order("q-ok-5", "OrderPlaced", placed("p-ok-5")));
+    insert(
+        new Command("saga:fulfillment-q-ok-5:6:0"), stock("p-ok-5", "StockReserved", "q-ok-5", 1));
+    insert(
+        new Command("saga:fulfillment-q-ok-5:episode:1:comp:0"),
+        order("q-ok-5", "OrderCancelled", lines("p-ok-5")));
+    insert(stock("p-ok-5", "StockReleased", "q-ok-5", 1));
+    // A forward command that stored no event has no offset to place: not reported.
+    insert(new Command("saga:fulfillment-q-ok-3:4:0", 0));
     // An order the inventory refused: nothing reserved, cancelled and refunded.
     insert(order("q-ok-4", "OrderPlaced", placed("p-ok-4", 3)));
     insert(payment("q-ok-4", "PaymentCaptured"));
@@ -338,8 +359,8 @@ class MoneyAndStockInvariantsQueriesIT {
     insert(order("q-n5", "OrderConfirmed", "{}"));
     insert(order("q-n5", "OrderShipped", placed("p-n5", 3)));
     insert(stock("p-n5", "ReservationConfirmed", "q-n5", 3));
-    insert(new Command("saga:fulfillment-q-n5:2:0", 3));
-    insert(new Command("saga:fulfillment-q-n5:episode:1:comp:0", 20));
+    insert(new Command("saga:fulfillment-q-n5:2:0"));
+    insert(new Command("saga:fulfillment-q-n5:episode:1:comp:0"));
 
     insert(
         order(
@@ -357,7 +378,7 @@ class MoneyAndStockInvariantsQueriesIT {
     assertThat(MoneyAndStockInvariants.violations(dataSource, "q-")).isEmpty();
   }
 
-  private void insert(Event e) throws Exception {
+  private long insert(Event e) throws Exception {
     long version = versions.merge(e.aggregateType() + ":" + e.aggregateId(), 1L, Long::sum);
     try (Connection conn = dataSource.getConnection();
         PreparedStatement ps =
@@ -373,18 +394,57 @@ class MoneyAndStockInvariantsQueriesIT {
       ps.setString(6, e.payload());
       ps.executeUpdate();
     }
+    return version;
   }
 
-  private void insert(Command c) throws Exception {
+  /**
+   * Stores {@code e} and the inbox row of a command whose one event it is: the row names the
+   * event's stream and version, as a command that appended it to a stream of other commands does.
+   */
+  private void insert(Command c, Event e) throws Exception {
+    long version = insert(e);
     try (Connection conn = dataSource.getConnection();
         PreparedStatement ps =
             conn.prepareStatement(
                 "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type,"
-                    + " aggregate_id, final_version, global_offsets)"
-                    + " VALUES (?, 'Command', 'order', 'q-x', 1, ARRAY[CAST(? AS bigint)])")) {
+                    + " aggregate_id, final_version, event_count)"
+                    + " VALUES (?, 'Command', ?, ?, ?, 1)")) {
       ps.setString(1, c.idempotencyKey());
-      ps.setLong(2, c.offset());
+      ps.setString(2, e.aggregateType());
+      ps.setString(3, e.aggregateId());
+      ps.setLong(4, version);
       ps.executeUpdate();
+    }
+  }
+
+  private void insert(Command c) throws Exception {
+    String aggregateId = "cmd-" + ++commands;
+    long finalVersion = 3;
+    try (Connection conn = dataSource.getConnection()) {
+      // The stream holds three events; the command stored the last `events` of them.
+      for (long version = 1; version <= finalVersion; version++) {
+        try (PreparedStatement ps =
+            conn.prepareStatement(
+                "INSERT INTO event_stream (global_offset, aggregate_type, aggregate_id, version,"
+                    + " event_type, payload, metadata)"
+                    + " VALUES (?, 'command', ?, ?, 'CommandStored', '{}', '{}')")) {
+          ps.setLong(1, ++offset);
+          ps.setString(2, aggregateId);
+          ps.setLong(3, version);
+          ps.executeUpdate();
+        }
+      }
+      try (PreparedStatement ps =
+          conn.prepareStatement(
+              "INSERT INTO command_inbox (idempotency_key, command_type, aggregate_type,"
+                  + " aggregate_id, final_version, event_count)"
+                  + " VALUES (?, 'Command', 'command', ?, ?, ?)")) {
+        ps.setString(1, c.idempotencyKey());
+        ps.setString(2, aggregateId);
+        ps.setLong(3, finalVersion);
+        ps.setInt(4, c.events());
+        ps.executeUpdate();
+      }
     }
   }
 }

@@ -2141,7 +2141,7 @@ The counts differ from run to run — which backend leads, how long the takeover
 6. **An order both shipped and cancelled.** It is empty because the order aggregate refuses a cancellation of a shipped or delivered order, and a shipment of a cancelled one.
 7. **A confirmed order with a line that was never reserved in the line's quantity, or a shipped order with a line whose reservation was never committed in the line's quantity.** The first half compares the lines of `OrderPlaced` with the `StockReserved` events of the order, product and quantity; the second compares the lines of `OrderShipped` with its `ReservationConfirmed` events. A reservation of 1 for a line of 3 is a row. It is empty because the saga confirms an order only after every line is reserved, and the order shipment process manager (Chapter 11, Step 5c) sends `ConfirmReservation` for every line of `OrderShipped`.
 8. **A confirmed order that is not cancelled and whose payment is not captured, or is refunded or voided.** It is empty because the saga confirms after the capture, and a payment is voided or refunded only by a cancellation of its order.
-9. **A forward command stored after its saga's compensation.** Every command a saga dispatches is recorded in `command_inbox` under its idempotency key, together with the global offsets of the events it stored (`global_offsets`). A forward command's key is `saga:<sagaId>:<offset>:<index>`, a compensation command's `saga:<sagaId>:episode:<version>:comp:<index>`, and a fulfillment's saga id starts with `fulfillment-` and holds no `:`. The statement joins the two kinds on the saga id, for the fulfillment saga only, and returns a forward command whose last event comes after the first event of a compensation command of the same saga:
+9. **A forward command stored after its saga's compensation.** Every command a saga dispatches is recorded in `command_inbox` under its idempotency key, together with its stream (`aggregate_type`, `aggregate_id`), the version its stream has after them (`final_version`) and the number of events it stored (`event_count`); the offsets of those events are read from `event_stream`, the versions in `(final_version - event_count, final_version]` of that stream. A forward command's key is `saga:<sagaId>:<offset>:<index>`, a compensation command's `saga:<sagaId>:episode:<version>:comp:<index>`, and a fulfillment's saga id starts with `fulfillment-` and holds no `:`. The statement joins the two kinds on the saga id, for the fulfillment saga only, and returns a forward command whose last event comes after the first event of a compensation command of the same saga:
 
 ```sql
 SELECT 'forward command stored after its saga''s compensation' AS violation,
@@ -2153,8 +2153,12 @@ SELECT 'forward command stored after its saga''s compensation' AS violation,
  WHERE c.idempotency_key LIKE 'saga:fulfillment-%:episode:%:comp:%'
    AND f.idempotency_key LIKE 'saga:fulfillment-%'
    AND f.idempotency_key NOT LIKE 'saga:%:episode:%'
-   AND (SELECT max(o) FROM unnest(f.global_offsets) o)
-     > (SELECT min(o) FROM unnest(c.global_offsets) o);
+   AND (SELECT max(e.global_offset) FROM event_stream e
+         WHERE e.aggregate_type = f.aggregate_type AND e.aggregate_id = f.aggregate_id
+           AND e.version > f.final_version - f.event_count AND e.version <= f.final_version)
+     > (SELECT min(e.global_offset) FROM event_stream e
+         WHERE e.aggregate_type = c.aggregate_type AND e.aggregate_id = c.aggregate_id
+           AND e.version > c.final_version - c.event_count AND e.version <= c.final_version);
 ```
 
    Such a row is a forward command — `InitiatePayment`, `ReserveStock` or `ConfirmOrder` — stored after the saga began to undo the order: a payment initiated, stock reserved or an order confirmed after the compensation that was to cancel it. The statement is proven on crafted histories only: a saga whose compensation episode has begun is resumed, never advanced, so a forward command can reach the log after the compensation only when it was held at its commit while the claim landed, which the framework's own fence tests hold deterministically and the demo has no seam to reproduce. The fence makes the statement return nothing: a forward command that reaches its commit after the claim is refused there, and stores no event and no inbox row. A command that stored no event has no offset, and the statement cannot place it; every command of the fulfillment saga stores one.

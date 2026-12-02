@@ -1453,7 +1453,7 @@ def check(run, stop_apps=None):
     keyed_ops = {"receive_shipment": ("inventory", "ShipmentReceived", "ReceiveShipment"),
                  "adjust_inventory": ("inventory", "InventoryAdjusted", "AdjustInventory")}
     inbox = {r["k"][len(ADMIN) + 1:]: r for r in sql_rows(f"""
-        SELECT idempotency_key AS k, command_type, aggregate_id, global_offsets FROM command_inbox
+        SELECT idempotency_key AS k, command_type, aggregate_id FROM command_inbox
          WHERE idempotency_key LIKE '{ADMIN}|%'""")}
     events_per = {(r["aggregate_type"], r["aggregate_id"], r["event_type"]): r["n"] for r in sql_rows(f"""
         SELECT aggregate_type, aggregate_id, event_type, count(*) AS n FROM event_stream

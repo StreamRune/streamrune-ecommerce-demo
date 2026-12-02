@@ -113,6 +113,7 @@ SELECT 'order confirmed without a captured payment' AS violation,
 
 -- A forward command of a fulfillment saga (key saga:<sagaId>:<offset>:<index>) stored after the
 -- first compensation command of the same saga (key saga:<sagaId>:episode:<version>:comp:<index>).
+-- A command's events are the versions of its stream in (final_version - event_count, final_version].
 SELECT 'forward command stored after its saga''s compensation' AS violation,
        substr(split_part(f.idempotency_key, ':', 2), 13) AS order_id,
        f.idempotency_key || ' after ' || c.idempotency_key AS detail
@@ -122,5 +123,9 @@ SELECT 'forward command stored after its saga''s compensation' AS violation,
  WHERE c.idempotency_key LIKE 'saga:fulfillment-%:episode:%:comp:%'
    AND f.idempotency_key LIKE 'saga:fulfillment-%'
    AND f.idempotency_key NOT LIKE 'saga:%:episode:%'
-   AND (SELECT max(o) FROM unnest(f.global_offsets) o)
-     > (SELECT min(o) FROM unnest(c.global_offsets) o);
+   AND (SELECT max(e.global_offset) FROM event_stream e
+         WHERE e.aggregate_type = f.aggregate_type AND e.aggregate_id = f.aggregate_id
+           AND e.version > f.final_version - f.event_count AND e.version <= f.final_version)
+     > (SELECT min(e.global_offset) FROM event_stream e
+         WHERE e.aggregate_type = c.aggregate_type AND e.aggregate_id = c.aggregate_id
+           AND e.version > c.final_version - c.event_count AND e.version <= c.final_version);
