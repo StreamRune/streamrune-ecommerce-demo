@@ -241,7 +241,14 @@ The `/export-data` handler only dispatches `RequestDataExport` and returns `200 
 
 > **Why call `forget(...)` explicitly?** Keeping it in the controller makes the two-step erasure visible and ordered: the domain event first (audited, replayable, the existence check), then the irreversible crypto-shred. No annotation magic, no hidden event listener — the StreamRune philosophy of explicit, readable code.
 >
-> **Optional enhancement — exporting the data.** StreamRune ships an `ExportSubjectDataService` (Article 20) that assembles a `SubjectExport` from registered `SubjectDataCollector` beans. The demo does **not** wire it — `/export-data` records the request and stops there. If you want a returned package, inject `ExportSubjectDataService` into the controller, return its `SubjectExport`, and register one `SubjectDataCollector` per read model. That is an addition beyond the real demo.
+> **Optional enhancement — exporting the data.** StreamRune ships an `ExportSubjectDataService` (Article 20) that assembles a `SubjectExport` from registered `SubjectDataCollector` beans. The demo does **not** wire it — `/export-data` records the request and stops there. If you want a returned package, register one `SubjectDataCollector` per read model, inject `ExportSubjectDataService` into the controller, guard the route as chapter 9 guards the others, and return the `SubjectExport`. A collector's `collect(subjectId)` returns plain Java values, a `Map` with `String` keys or a `Collection` of strings, numbers, booleans, `null` and further maps and collections, or `null` when it holds nothing about the subject; write a date as text. Spring Boot, Quarkus and Micronaut each write the export with their default JSON mapper:
+>
+> ```json
+> {"subjectId": "c-bob", "requestedAt": "2026-04-16T10:00:00Z",
+>  "sections": {"profile": {"email": "bob@example.com"}, "orders": []}}
+> ```
+>
+> A collector that returns anything else, such as a record or a JSON library's tree node, ends the export with a `GdprExportException` that names the collector. All of that is an addition beyond the real demo.
 
 ### Step 3 — Implement the CustomerSubjectDataPurger
 
@@ -754,7 +761,7 @@ docker compose exec postgres psql -U postgres -d streamrune_ecommerce \
        2 | DataExportRequested | c-bob
 ```
 
-The demo stops at recording the request. To turn that request into a returned data package, follow the optional enhancement in Step 2 — inject `ExportSubjectDataService` into the controller, register a `SubjectDataCollector` per read model, and return the resulting `SubjectExport`. The framework's export service calls every registered collector and merges their named sections into one portable document.
+The demo stops at recording the request. To turn that request into a returned data package, follow the optional enhancement in Step 2 — inject `ExportSubjectDataService` into the controller, register a `SubjectDataCollector` per read model, and return the resulting `SubjectExport`. The framework's export service calls every registered collector and merges their named sections into one portable JSON document.
 
 ---
 
