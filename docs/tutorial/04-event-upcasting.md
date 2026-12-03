@@ -325,7 +325,7 @@ SQL
 
 The `SELECT` lists one value per column, in the order of the column list. A few notes on the columns:
 
-- `global_offset` is the row's position in the global stream. It has no default: the framework's append reserves it from the single-row `global_offset_sequence` table inside the same transaction, which keeps offsets gapless and in commit order. The `WITH reserved AS (UPDATE … RETURNING next_value)` CTE does exactly the same, so the hand-written row gets the next offset and the application's own appends carry on after it without a collision.
+- `global_offset` is the row's position in the global stream. It has no default: the framework's append reserves it from the single-row `global_offset_sequence` table, in the statement that writes the events, the last step before the commit, and holds that row's lock until its transaction commits, which keeps offsets gapless and in commit order. The `WITH reserved AS (UPDATE … RETURNING next_value)` CTE locks the same row and reserves the same way, so the hand-written row gets the next offset and the application's own appends carry on after it without a collision.
 - `aggregate_type` is the name the product decider was registered under (`ProductState.TYPE`, `product`) and `aggregate_id` is the id — together they are the stream; there is no composed stream-id column, and a `CHECK` refuses a type outside `[a-z][a-z0-9_]{0,31}`.
 - `version` is the per-stream sequence number (NOT NULL, no default): `1` for the first event of the `p-legacy` stream.
 - `payload` is the v1 JSON — no `category` key.
