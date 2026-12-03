@@ -197,6 +197,10 @@ tasks.named<Test>("test") {
     useJUnitPlatform()
     jvmArgs("--enable-preview")
     exclude(docsTestClasses)
+    // MoneyAndStockInvariants reads this file from the repository root; an edit re-runs the tests.
+    inputs.file(rootDir.resolve("scripts/money-and-stock-invariants.sql"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+        .withPropertyName("invariantsSql")
     inputs.files(fileTree(rootDir.resolve("docs/tutorial")) { include("*.md") })
         .withPathSensitivity(PathSensitivity.RELATIVE)
         .withPropertyName("tutorialChapters")
