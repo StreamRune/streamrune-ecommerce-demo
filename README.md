@@ -310,7 +310,8 @@ its migration scripts as native-image resources), a command-to-read-model round 
 dead-lettered `InventoryCommand$ReceiveShipment` through `POST /api/admin/dead-letters/{id}/retry`,
 a product with a 1.5 MiB description written and read back, an order its fulfillment saga takes
 to `COMPLETED`, and the customer's order list read as one page (`GET /api/orders?page=0&size=1`,
-which the binary writes as an `OrderPage`). The replay check proves that the
+which the binary writes as an `OrderPage`). It prints the binary's resident memory
+after startup and after these checks, in CI also in the job summary. The replay check proves that the
 dead-letter runner's `registerCommand(InventoryCommand.class)` expanded the sealed root in the
 native image: GraalVM lists a sealed type's permitted subclasses only when the sealed type itself
 is registered for reflection, which `EcommerceNativeHints` does through
