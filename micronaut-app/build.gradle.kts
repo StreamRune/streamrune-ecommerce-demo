@@ -132,3 +132,10 @@ dependencies {
     testImplementation(libs.assertj.core)
     testImplementation(libs.postgresql)
 }
+
+tasks.named<Test>("test") {
+    // MoneyAndStockInvariants reads this file from the repository root; an edit re-runs the tests.
+    inputs.file(rootDir.resolve("scripts/money-and-stock-invariants.sql"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+        .withPropertyName("invariantsSql")
+}

@@ -68,6 +68,10 @@ dependencies {
 tasks.named<Test>("test") {
     // Quarkus uses preview APIs (ScopedValue) at runtime; tests run plain JVM.
     jvmArgs("--enable-preview")
+    // MoneyAndStockInvariants reads this file from the repository root; an edit re-runs the tests.
+    inputs.file(rootDir.resolve("scripts/money-and-stock-invariants.sql"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+        .withPropertyName("invariantsSql")
 }
 
 // quarkusDev and quarkusRun start the application in a JVM of their own, which is neither a Test
