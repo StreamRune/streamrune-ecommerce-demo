@@ -589,7 +589,7 @@ server:
 
 spring:
   datasource:
-    url: jdbc:postgresql://localhost:5432/streamrune_ecommerce
+    url: jdbc:postgresql://localhost:5432/streamrune_ecommerce?socketTimeout=32
     username: postgres
     password: postgres
     driver-class-name: org.postgresql.Driver
@@ -615,6 +615,8 @@ management:
       exposure:
         include: health,metrics
 ```
+
+The datasource URL carries `socketTimeout=32` (seconds): it makes the PostgreSQL driver give up on a connection whose server has silently vanished, instead of waiting for TCP to time out, which would hold an append's in-flight permit for minutes. It must stay above the event store's statement timeout (`streamrune.event-store.statement-timeout`, 30 seconds by default) plus one second, so that a slow statement is cancelled by the server first and a timeout from the driver means a dead connection; the framework warns at startup when it is missing or lower.
 
 A word on the `streamrune.*` block. No key selects the event store: `streamrune-spring` carries the PostgreSQL event store, and its auto-configuration builds it once the application has a `DataSource` bean, which Spring Boot creates from the `spring.datasource.*` keys above. `streamrune.event-store.schema.auto-initialize` runs the framework's Flyway migrations when the application starts (Step 8).
 

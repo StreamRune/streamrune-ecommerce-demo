@@ -62,7 +62,7 @@ app:
 
 datasources:
   default:
-    url: jdbc:postgresql://localhost:5432/streamrune_ecommerce
+    url: jdbc:postgresql://localhost:5432/streamrune_ecommerce?socketTimeout=32
     username: postgres
     password: postgres
     driver-class-name: org.postgresql.Driver
