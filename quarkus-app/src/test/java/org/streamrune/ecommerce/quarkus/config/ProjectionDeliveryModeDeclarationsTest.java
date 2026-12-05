@@ -178,7 +178,8 @@ class ProjectionDeliveryModeDeclarationsTest {
         instance(List.of()),
         properties(),
         emptyConfig(),
-        StreamRuneTracing.NOOP);
+        StreamRuneTracing.NOOP,
+        instance(List.of()));
   }
 
   /** A CDI Instance over a fixed list of beans: only what discovery calls is answered. */

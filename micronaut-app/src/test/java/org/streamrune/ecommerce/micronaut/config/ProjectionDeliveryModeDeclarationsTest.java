@@ -175,7 +175,8 @@ class ProjectionDeliveryModeDeclarationsTest {
         null,
         StreamRuneMicronautProperties.withDefaults(),
         emptyEnvironment(),
-        StreamRuneTracing.NOOP);
+        StreamRuneTracing.NOOP,
+        null);
   }
 
   /** An environment with no streamrune.* overrides: every annotation value stands. */
