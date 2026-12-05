@@ -710,7 +710,7 @@ smoke_spring() {
 
   local app_log="$ROOT/build/native-smoke-spring-app.log"
   echo "▶ Starting native binary (output: $app_log) …"
-  SPRING_DATASOURCE_URL="jdbc:postgresql://localhost:$PG_PORT/streamrune_ecommerce" \
+  SPRING_DATASOURCE_URL="jdbc:postgresql://localhost:$PG_PORT/streamrune_ecommerce?socketTimeout=32" \
   SPRING_DATASOURCE_USERNAME=postgres \
   SPRING_DATASOURCE_PASSWORD=postgres \
     "$binary" > "$app_log" 2>&1 &
@@ -756,7 +756,7 @@ smoke_quarkus() {
 
   local app_log="$ROOT/build/native-smoke-quarkus-app.log"
   echo "▶ Starting native binary (output: $app_log) …"
-  QUARKUS_DATASOURCE_JDBC_URL="jdbc:postgresql://localhost:$PG_PORT/streamrune_ecommerce" \
+  QUARKUS_DATASOURCE_JDBC_URL="jdbc:postgresql://localhost:$PG_PORT/streamrune_ecommerce?socketTimeout=32" \
   QUARKUS_DATASOURCE_USERNAME=postgres \
   QUARKUS_DATASOURCE_PASSWORD=postgres \
     "$binary" > "$app_log" 2>&1 &
@@ -799,7 +799,7 @@ smoke_micronaut() {
 
   local app_log="$ROOT/build/native-smoke-micronaut-app.log"
   echo "▶ Starting native binary (output: $app_log) …"
-  DATASOURCES_DEFAULT_URL="jdbc:postgresql://localhost:$PG_PORT/streamrune_ecommerce" \
+  DATASOURCES_DEFAULT_URL="jdbc:postgresql://localhost:$PG_PORT/streamrune_ecommerce?socketTimeout=32" \
   DATASOURCES_DEFAULT_USERNAME=postgres \
   DATASOURCES_DEFAULT_PASSWORD=postgres \
     "$binary" > "$app_log" 2>&1 &

@@ -44,7 +44,7 @@ tasks.named("collectReachabilityMetadata") {
 tasks.named<JavaExec>("processAot") {
     onlyIf { gradle.startParameter.taskNames.any { it.contains("native") } }
     jvmArgs("--enable-preview")
-    systemProperty("spring.datasource.url", "jdbc:postgresql://localhost:5432/streamrune_ecommerce")
+    systemProperty("spring.datasource.url", "jdbc:postgresql://localhost:5432/streamrune_ecommerce?socketTimeout=32")
     systemProperty("spring.datasource.driver-class-name", "org.postgresql.Driver")
     systemProperty("spring.datasource.username", "postgres")
     systemProperty("spring.datasource.password", "postgres")
