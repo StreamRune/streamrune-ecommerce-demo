@@ -6,6 +6,7 @@
 # 1 MiB written and read back, an order fulfilled by its saga from OrderPlaced to COMPLETED, the
 # inventory and storefront views that follow its reservation, and an order for more units than the
 # inventory holds, which its saga cancels with the stock reason.
+# It prints the binary's resident memory after startup and after the probes, for information.
 # It then stops the binary with SIGTERM, waits for it to exit, prints its output, and fails the run
 # when that output (startup, requests and shutdown) holds a GraalVM UnsupportedFeatureError.
 #
@@ -598,6 +599,26 @@ stop_binary() {
   rm -f "$pid_file"
 }
 
+report_memory() {
+  # Prints the running binary's resident memory, for information only: it never fails the run. On
+  # Linux "private" is the anonymous part (heap, stacks, native allocations); the rest of the
+  # resident memory is the binary's file, which the kernel shares and can drop.
+  local fw="$1" moment="$2" pid line
+  pid=$(cat "$ROOT/build/native-smoke-pid" 2>/dev/null) || return 0
+  if [ -r "/proc/$pid/status" ]; then
+    line=$(awk '/^(VmRSS|RssAnon|VmHWM):/ { kb[$1] = $2 }
+      END { printf "%.0f MiB resident, %.0f MiB private, %.0f MiB peak",
+              kb["VmRSS:"] / 1024, kb["RssAnon:"] / 1024, kb["VmHWM:"] / 1024 }' "/proc/$pid/status" 2>/dev/null) || return 0
+  else
+    line=$(ps -o rss= -p "$pid" 2>/dev/null | awk '{ printf "%.0f MiB resident", $1 / 1024 }') || return 0
+  fi
+  echo "  ℹ $fw memory $moment: $line"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    echo "- $fw memory $moment: $line" >> "$GITHUB_STEP_SUMMARY" || true
+  fi
+  return 0
+}
+
 probe_and_stop() {
   # Runs every probe against the started binary, stops it, prints and scans its output, and
   # records the framework's result.
@@ -606,7 +627,7 @@ probe_and_stop() {
   local detail="health + schema created at startup + CQRS round-trip + sealed-root DLQ replay + 1.5 MiB read model + fulfillment saga + over-order cancelled + clean output"
   if ! wait_for_health "$health_url"; then
     outcome="FAIL"; detail="health check timeout"
-  elif ! schema_smoke; then
+  elif report_memory "$fw" "after startup" && ! schema_smoke; then  # report_memory returns 0
     outcome="FAIL"; detail="the binary did not create the schema"
   elif ! functional_smoke "$base"; then
     outcome="FAIL"; detail="CQRS round-trip failed"
@@ -618,6 +639,8 @@ probe_and_stop() {
     outcome="FAIL"; detail="fulfillment saga probe failed"
   elif ! over_order_smoke "$base"; then
     outcome="FAIL"; detail="over-order probe failed"
+  else
+    report_memory "$fw" "after the probes"
   fi
 
   stop_binary
