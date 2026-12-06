@@ -7,10 +7,10 @@ streamrune = "1.0.0-alpha-SNAPSHOT"
 spring-boot = "4.1.1"
 spring-dependency-management = "1.1.7"
 quarkus = "3.40.1.1"
-micronaut = "5.2.23"
+micronaut = "5.2.27"
 micronaut-serde = "3.2.6"
 micronaut-test = "5.2.0"
-micronaut-application = "5.0.2"
+micronaut-application = "5.1.0"
 micronaut-sql = "7.2.0"
 # The Micronaut Micrometer module for core 5.2 (the version the micronaut-platform 5.2 BOM pairs with
 # the serde, sql and test versions above).
@@ -23,11 +23,11 @@ micronaut-tracing = "8.3.0"
 # spring-app runs the Jackson that Spring Boot manages (2.21.5); this version reaches the shared
 # modules, quarkus-app and micronaut-app.
 jackson = "2.22.4"
-postgresql = "42.7.14"
+postgresql = "42.7.15"
 # Kept in step with the StreamRune framework build (Flyway 13 accepts PostgreSQL 18 without the "Flyway upgrade
 # recommended" WARN that 10.22.0 logged). The framework's event store applies its schema at startup, so no demo
 # module declares these two aliases; Flyway reaches the apps through streamrune-postgres.
-flyway = "13.11.1"
+flyway = "13.13.0"
 slf4j = "2.0.20"
 
 # Validation
@@ -53,7 +53,7 @@ snakeyaml = "2.7"
 # Kept in step with the StreamRune framework build: streamrune-micronaut compiles against it, and
 # the Quarkus BOM manages the same version. micronaut-app's dependency-management plugin applies this
 # version to the framework's request for Reactor too.
-reactor = "3.8.7"
+reactor = "3.9.0"
 
 # Testing
 junit = "6.1.3"
