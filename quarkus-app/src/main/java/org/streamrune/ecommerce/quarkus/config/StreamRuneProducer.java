@@ -231,44 +231,28 @@ public class StreamRuneProducer {
     return new OwnerOrAdminQueries(customerProjection, orderProjection);
   }
 
+  /**
+   * The event registry: the name each event and aggregate state is stored under. The event store
+   * reads events back through it, and the command bus the integration builds names every event it
+   * appends through it.
+   */
   @Produces
   @Singleton
   public EventTypeRegistry eventTypeRegistry() {
     return SimpleEventTypeRegistry.builder()
-        // Product events
-        .registerEvent("ProductCreated", ProductEvent.ProductCreated.class)
-        .registerEvent("PriceUpdated", ProductEvent.PriceUpdated.class)
-        .registerEvent("ProductDiscontinued", ProductEvent.ProductDiscontinued.class)
-        // Order events
-        .registerEvent("OrderPlaced", OrderEvent.OrderPlaced.class)
-        .registerEvent("OrderConfirmed", OrderEvent.OrderConfirmed.class)
-        .registerEvent("OrderShipped", OrderEvent.OrderShipped.class)
-        .registerEvent("OrderDelivered", OrderEvent.OrderDelivered.class)
-        .registerEvent("OrderCancelled", OrderEvent.OrderCancelled.class)
-        // Customer events — their @Encrypted fields are crypto-shredded via the engine above.
-        .registerEvent("CustomerRegistered", CustomerEvent.CustomerRegistered.class)
-        .registerEvent("ProfileUpdated", CustomerEvent.ProfileUpdated.class)
-        .registerEvent("DataExportRequested", CustomerEvent.DataExportRequested.class)
-        .registerEvent("CustomerForgotten", CustomerEvent.CustomerForgotten.class)
-        // Payment events
-        .registerEvent("PaymentInitiated", PaymentEvent.PaymentInitiated.class)
-        .registerEvent("PaymentCaptured", PaymentEvent.PaymentCaptured.class)
-        .registerEvent("PaymentRefunded", PaymentEvent.PaymentRefunded.class)
-        .registerEvent("PaymentFailed", PaymentEvent.PaymentFailed.class)
-        .registerEvent("PaymentVoided", PaymentEvent.PaymentVoided.class)
-        // Inventory events
-        .registerEvent("StockReserved", InventoryEvent.StockReserved.class)
-        .registerEvent("StockReservationRefused", InventoryEvent.StockReservationRefused.class)
-        .registerEvent("StockReleased", InventoryEvent.StockReleased.class)
-        .registerEvent("ReservationConfirmed", InventoryEvent.ReservationConfirmed.class)
-        .registerEvent("ShipmentReceived", InventoryEvent.ShipmentReceived.class)
-        .registerEvent("InventoryAdjusted", InventoryEvent.InventoryAdjusted.class)
+        // Every event record of a sealed event interface, under its simple name ("ProductCreated")
+        .registerSealed(ProductEvent.class)
+        .registerSealed(OrderEvent.class)
+        // The @Encrypted fields of the customer events are crypto-shredded via the engine above.
+        .registerSealed(CustomerEvent.class)
+        .registerSealed(PaymentEvent.class)
+        .registerSealed(InventoryEvent.class)
         // Aggregate state types — required so the command bus's snapshot policy
         // (everyNEvents, on by default in the Quarkus auto-config) can persist and
         // rehydrate snapshots. Without these, every snapshot save fails best-effort with
         // "state type 'XxxState' does not resolve in the EventTypeRegistry"; the saga's
         // multi-event order streams trip the threshold and flood the log. Mirrors the
-        // framework's own SimpleEventTypeRegistry example (registerEvent + registerState).
+        // framework's own SimpleEventTypeRegistry example.
         .registerState("ProductState", ProductState.class)
         .registerState("OrderState", OrderState.class)
         .registerState("CustomerState", CustomerState.class)

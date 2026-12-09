@@ -16,7 +16,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
@@ -26,6 +25,7 @@ import org.streamrune.ecommerce.domain.common.Money;
 import org.streamrune.ecommerce.domain.inventory.InventoryCommand;
 import org.streamrune.ecommerce.domain.order.OrderEvent;
 import org.streamrune.ecommerce.domain.order.OrderState;
+import org.streamrune.test.TestEventTypes;
 
 /** Every line of a shipped order has its reservation confirmed, once per shipment event. */
 class OrderShipmentProcessManagerTest {
@@ -109,7 +109,7 @@ class OrderShipmentProcessManagerTest {
         GlobalOffset.of(7),
         ORDER,
         new Version(2),
-        EventType.fromClass(event.getClass()),
+        TestEventTypes.simpleName(event.getClass()),
         event,
         new EventMetadata(
             EventId.of("evt-" + UUID.randomUUID()),

@@ -401,10 +401,12 @@ Still in `StreamRuneConfig.java`, wire the auth interceptor into the `VirtualThr
 @Bean
 public VirtualThreadCommandBus commandBus(
     EventStore store,
+    EventTypeRegistry eventTypeRegistry,
     BeanValidationInterceptor validation,
     AnnotationAuthorizationInterceptor auth) {
   return VirtualThreadCommandBus.builder()
       .eventStore(store)
+      .eventTypeRegistry(eventTypeRegistry)
       .interceptors(auth, validation)
       .snapshotPolicy(SnapshotPolicy.everyNEvents(5))
       .register(
@@ -1040,45 +1042,18 @@ public class StreamRuneConfig {
   }
 
   /**
-   * Exposes the event registry for the auto-configured {@code postgresEventStoreFactory} to pick up
-   * via {@code ObjectProvider<EventTypeRegistry>}.
+   * The event registry: the name each event and aggregate state is stored under. The
+   * auto-configured {@code postgresEventStoreFactory} picks it up via {@code
+   * ObjectProvider<EventTypeRegistry>} and reads events back through it, and {@link #commandBus}
+   * names every event it appends through it.
    */
   @Bean
   public EventTypeRegistry eventTypeRegistry() {
     return SimpleEventTypeRegistry.builder()
-        // Product events
-        .registerEvent(
-            "ProductCreated",
-            org.streamrune.ecommerce.domain.product.ProductEvent.ProductCreated.class)
-        .registerEvent(
-            "PriceUpdated", org.streamrune.ecommerce.domain.product.ProductEvent.PriceUpdated.class)
-        .registerEvent(
-            "ProductDiscontinued",
-            org.streamrune.ecommerce.domain.product.ProductEvent.ProductDiscontinued.class)
-        // Order events
-        .registerEvent(
-            "OrderPlaced", org.streamrune.ecommerce.domain.order.OrderEvent.OrderPlaced.class)
-        .registerEvent(
-            "OrderConfirmed", org.streamrune.ecommerce.domain.order.OrderEvent.OrderConfirmed.class)
-        .registerEvent(
-            "OrderShipped", org.streamrune.ecommerce.domain.order.OrderEvent.OrderShipped.class)
-        .registerEvent(
-            "OrderDelivered", org.streamrune.ecommerce.domain.order.OrderEvent.OrderDelivered.class)
-        .registerEvent(
-            "OrderCancelled", org.streamrune.ecommerce.domain.order.OrderEvent.OrderCancelled.class)
-        // Customer events
-        .registerEvent(
-            "CustomerRegistered",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.CustomerRegistered.class)
-        .registerEvent(
-            "ProfileUpdated",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.ProfileUpdated.class)
-        .registerEvent(
-            "DataExportRequested",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.DataExportRequested.class)
-        .registerEvent(
-            "CustomerForgotten",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.CustomerForgotten.class)
+        // Every event record of a sealed event interface, under its simple name ("ProductCreated")
+        .registerSealed(org.streamrune.ecommerce.domain.product.ProductEvent.class)
+        .registerSealed(org.streamrune.ecommerce.domain.order.OrderEvent.class)
+        .registerSealed(org.streamrune.ecommerce.domain.customer.CustomerEvent.class)
         // Aggregate states, by simple class name: the bus snapshots a state under that name and
         // refuses to write a snapshot for a state the registry does not resolve.
         .registerState("ProductState", ProductState.class)
@@ -1121,10 +1096,12 @@ public class StreamRuneConfig {
   @Bean
   public VirtualThreadCommandBus commandBus(
       EventStore store,
+      EventTypeRegistry eventTypeRegistry,
       BeanValidationInterceptor validation,
       AnnotationAuthorizationInterceptor auth) {
     return VirtualThreadCommandBus.builder()
         .eventStore(store)
+        .eventTypeRegistry(eventTypeRegistry)
         .interceptors(auth, validation)
         .snapshotPolicy(SnapshotPolicy.everyNEvents(5))
         .register(

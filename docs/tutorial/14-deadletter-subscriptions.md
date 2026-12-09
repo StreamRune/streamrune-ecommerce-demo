@@ -44,6 +44,7 @@ The queue on its own records nothing: the command bus writes to it only when the
 @Bean
 public VirtualThreadCommandBus commandBus(
     EventStore store,
+    EventTypeRegistry eventTypeRegistry,
     BeanValidationInterceptor validation,
     AnnotationAuthorizationInterceptor auth,
     AuditCommandInterceptor audit,
@@ -55,6 +56,7 @@ public VirtualThreadCommandBus commandBus(
     StreamRuneProperties properties) {
   return VirtualThreadCommandBus.builder()
       .eventStore(store)
+      .eventTypeRegistry(eventTypeRegistry)
       .locker(locker)
       .lockTimeout(properties.lockTimeout())
       // Required for saga command dispatch: SagaCommandDispatch calls
@@ -134,7 +136,7 @@ public VirtualThreadCommandBus commandBus(
 }
 ```
 
-From now on a command that fails on infrastructure — a database or network error, a lock it could not take within the lock timeout on any attempt, a version conflict on every attempt — is recorded in `dead_letter_queue`, and the bus tells its caller so: it throws `CommandDeadLetteredException` in place of the failure, which is its cause, with the entry's id as `commandId()`, the command's idempotency key, if it ran under one, as `idempotencyKey()`, and what happens to the entry as `pendingOutcome()`: `QUEUED_FOR_REPLAY` while the retry runner of Step 3 replays it on its schedule, `AWAITING_OPERATOR` when an operator decides — for an unkeyed command, and for a keyed one whose entry has used up the policy's replays or was first received longer ago than the command-inbox window. The command is not applied, and a replay of the entry can still apply it: its outcome is pending, not final. Step 3b gives the stock adjustment its key and shows how the app answers such a command. The other refusals of Chapter 12, Step 2b — an open circuit breaker (`CIRCUIT_BREAKER_OPEN`), a closing bus (`COMMAND_BUS_CLOSED`), an overloaded one (`COMMAND_BUS_OVERLOADED`) — are never recorded: nothing was attempted, and they keep their `503`. The lock's and the version conflict's own answers, `AGGREGATE_LOCK_UNAVAILABLE` and `AGGREGATE_VERSION_CONFLICT`, remain for a command whose entry could not be stored, when the failure itself reaches the caller. A business rejection is not: a `DomainException` (for example "Customer not found") or an `IllegalArgumentException` is the domain's final answer, and replaying it later would only repeat it. Two kinds of command never reach this queue, whatever fails: a command a saga sends, and a command a listener dispatches inside `StreamRuneContext.continuing(event)` — the payment process manager's `CapturePayment`, the order cancellation process manager's `ReleaseStock` and `CancelPayment`, the order shipment process manager's `ConfirmReservation`, and just as much a continuation of an event no saga caused — because an entry has no place for the causing event or for the saga origin such a command carries, so a replay would store its events without them. Their caller retries instead: the saga handles its own failures, and a listener's command is run again by the redelivery of the event it reacts to (chapter 11, Step 5b).
+From now on a command that fails on infrastructure — a database or network error, a lock it could not take within the lock timeout on any attempt, a version conflict on every attempt — is recorded in `dead_letter_queue`, and the bus tells its caller so: it throws `CommandDeadLetteredException` in place of the failure, which is its cause, with the entry's id as `commandId()`, the command's idempotency key, if it ran under one, as `idempotencyKey()`, and what happens to the entry as `pendingOutcome()`: `QUEUED_FOR_REPLAY` while the retry runner of Step 3 replays it on its schedule, `AWAITING_OPERATOR` when an operator decides — for an unkeyed command, and for a keyed one whose entry has used up the policy's replays or was first received longer ago than the command-inbox window. The command is not applied, and a replay of the entry can still apply it: its outcome is pending, not final. A command whose decider returns an event of a class the event type registry cannot name is recorded too (`UnregisteredEventClassException`, chapter 8, Step 4a): nothing is stored, nothing about the command is wrong, and a replay of the entry applies it once the class is registered. Step 3b gives the stock adjustment its key and shows how the app answers such a command. The other refusals of Chapter 12, Step 2b — an open circuit breaker (`CIRCUIT_BREAKER_OPEN`), a closing bus (`COMMAND_BUS_CLOSED`), an overloaded one (`COMMAND_BUS_OVERLOADED`) — are never recorded: nothing was attempted, and they keep their `503`. The lock's and the version conflict's own answers, `AGGREGATE_LOCK_UNAVAILABLE` and `AGGREGATE_VERSION_CONFLICT`, remain for a command whose entry could not be stored, when the failure itself reaches the caller. A business rejection is not: a `DomainException` (for example "Customer not found") or an `IllegalArgumentException` is the domain's final answer, and replaying it later would only repeat it. Two kinds of command never reach this queue, whatever fails: a command a saga sends, and a command a listener dispatches inside `StreamRuneContext.continuing(event)` — the payment process manager's `CapturePayment`, the order cancellation process manager's `ReleaseStock` and `CancelPayment`, the order shipment process manager's `ConfirmReservation`, and just as much a continuation of an event no saga caused — because an entry has no place for the causing event or for the saga origin such a command carries, so a replay would store its events without them. Their caller retries instead: the saga handles its own failures, and a listener's command is run again by the redelivery of the event it reacts to (chapter 11, Step 5b).
 
 **One entry per keyed command.** Before the bus stores an entry for a keyed command, it looks the key up. When the queue holds an entry of the same command under the key — a send under the key failed and was recorded already — the bus stores nothing and answers with that entry: its `commandId` and its outcome. A client that sends a keyed request again and again during an outage leaves one entry, not one per request, and each answer says whether that entry is still replayed: an entry whose replays are used up, or that is older than the inbox window, waits for an operator, and a send against it is answered `AWAITING_OPERATOR`, a `500`. The bus judges the entry by the retry runner's rules, which is why it takes the runner's policy and inbox window, `.deadLetterRetryPolicy(...)` and `.inboxRetentionMaxAge(...)`; the runner logs a `WARN` at startup when its bus answers by other ones. An unkeyed command stores an entry for every send that fails: nothing tells two of its sends apart from two operations.
 
@@ -1392,80 +1394,20 @@ public class StreamRuneConfig {
   }
 
   /**
-   * Exposes the event registry for the auto-configured {@code postgresEventStoreFactory} to pick up
-   * via {@code ObjectProvider<EventTypeRegistry>}.
+   * The event registry: the name each event and aggregate state is stored under. The
+   * auto-configured {@code postgresEventStoreFactory} picks it up via {@code
+   * ObjectProvider<EventTypeRegistry>} and reads events back through it, and {@link #commandBus}
+   * names every event it appends through it.
    */
   @Bean
   public EventTypeRegistry eventTypeRegistry() {
     return SimpleEventTypeRegistry.builder()
-        // Product events
-        .registerEvent(
-            "ProductCreated",
-            org.streamrune.ecommerce.domain.product.ProductEvent.ProductCreated.class)
-        .registerEvent(
-            "PriceUpdated", org.streamrune.ecommerce.domain.product.ProductEvent.PriceUpdated.class)
-        .registerEvent(
-            "ProductDiscontinued",
-            org.streamrune.ecommerce.domain.product.ProductEvent.ProductDiscontinued.class)
-        // Order events
-        .registerEvent(
-            "OrderPlaced", org.streamrune.ecommerce.domain.order.OrderEvent.OrderPlaced.class)
-        .registerEvent(
-            "OrderConfirmed", org.streamrune.ecommerce.domain.order.OrderEvent.OrderConfirmed.class)
-        .registerEvent(
-            "OrderShipped", org.streamrune.ecommerce.domain.order.OrderEvent.OrderShipped.class)
-        .registerEvent(
-            "OrderDelivered", org.streamrune.ecommerce.domain.order.OrderEvent.OrderDelivered.class)
-        .registerEvent(
-            "OrderCancelled", org.streamrune.ecommerce.domain.order.OrderEvent.OrderCancelled.class)
-        // Customer events
-        .registerEvent(
-            "CustomerRegistered",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.CustomerRegistered.class)
-        .registerEvent(
-            "ProfileUpdated",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.ProfileUpdated.class)
-        .registerEvent(
-            "DataExportRequested",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.DataExportRequested.class)
-        .registerEvent(
-            "CustomerForgotten",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.CustomerForgotten.class)
-        // Payment events
-        .registerEvent(
-            "PaymentInitiated",
-            org.streamrune.ecommerce.domain.payment.PaymentEvent.PaymentInitiated.class)
-        .registerEvent(
-            "PaymentCaptured",
-            org.streamrune.ecommerce.domain.payment.PaymentEvent.PaymentCaptured.class)
-        .registerEvent(
-            "PaymentRefunded",
-            org.streamrune.ecommerce.domain.payment.PaymentEvent.PaymentRefunded.class)
-        .registerEvent(
-            "PaymentFailed",
-            org.streamrune.ecommerce.domain.payment.PaymentEvent.PaymentFailed.class)
-        .registerEvent(
-            "PaymentVoided",
-            org.streamrune.ecommerce.domain.payment.PaymentEvent.PaymentVoided.class)
-        // Inventory events
-        .registerEvent(
-            "StockReserved",
-            org.streamrune.ecommerce.domain.inventory.InventoryEvent.StockReserved.class)
-        .registerEvent(
-            "StockReservationRefused",
-            org.streamrune.ecommerce.domain.inventory.InventoryEvent.StockReservationRefused.class)
-        .registerEvent(
-            "StockReleased",
-            org.streamrune.ecommerce.domain.inventory.InventoryEvent.StockReleased.class)
-        .registerEvent(
-            "ReservationConfirmed",
-            org.streamrune.ecommerce.domain.inventory.InventoryEvent.ReservationConfirmed.class)
-        .registerEvent(
-            "ShipmentReceived",
-            org.streamrune.ecommerce.domain.inventory.InventoryEvent.ShipmentReceived.class)
-        .registerEvent(
-            "InventoryAdjusted",
-            org.streamrune.ecommerce.domain.inventory.InventoryEvent.InventoryAdjusted.class)
+        // Every event record of a sealed event interface, under its simple name ("ProductCreated")
+        .registerSealed(org.streamrune.ecommerce.domain.product.ProductEvent.class)
+        .registerSealed(org.streamrune.ecommerce.domain.order.OrderEvent.class)
+        .registerSealed(org.streamrune.ecommerce.domain.customer.CustomerEvent.class)
+        .registerSealed(org.streamrune.ecommerce.domain.payment.PaymentEvent.class)
+        .registerSealed(org.streamrune.ecommerce.domain.inventory.InventoryEvent.class)
         // Aggregate states, by simple class name: the bus snapshots a state under that name and
         // refuses to write a snapshot for a state the registry does not resolve.
         .registerState("ProductState", ProductState.class)
@@ -1652,6 +1594,7 @@ public class StreamRuneConfig {
   @Bean
   public VirtualThreadCommandBus commandBus(
       EventStore store,
+      EventTypeRegistry eventTypeRegistry,
       BeanValidationInterceptor validation,
       AnnotationAuthorizationInterceptor auth,
       AuditCommandInterceptor audit,
@@ -1663,6 +1606,7 @@ public class StreamRuneConfig {
       StreamRuneProperties properties) {
     return VirtualThreadCommandBus.builder()
         .eventStore(store)
+        .eventTypeRegistry(eventTypeRegistry)
         .locker(locker)
         .lockTimeout(properties.lockTimeout())
         // Required for saga command dispatch: SagaCommandDispatch calls

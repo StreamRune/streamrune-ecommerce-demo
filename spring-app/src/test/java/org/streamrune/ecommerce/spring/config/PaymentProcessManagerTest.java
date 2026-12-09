@@ -25,6 +25,7 @@ import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.EventMetadata;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.EventStoreException;
+import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.RetryPolicy;
 import org.streamrune.core.StreamRuneContext;
 import org.streamrune.core.saga.SagaId;
@@ -34,7 +35,6 @@ import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.EventId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.SagaType;
@@ -54,6 +54,7 @@ import org.streamrune.test.InMemoryCryptoEngine;
 import org.streamrune.test.InMemoryDeadLetterQueue;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * The payment process manager turns only a gateway outcome into a payment decision. A command it
@@ -279,7 +280,7 @@ class PaymentProcessManagerTest {
             GlobalOffset.of(9),
             STREAM,
             new Version(3),
-            EventType.fromClass(PaymentEvent.PaymentRefunded.class),
+            TestEventTypes.simpleName(PaymentEvent.PaymentRefunded.class),
             new PaymentEvent.PaymentRefunded(
                 PAYMENT, "o-1", new Money(new BigDecimal("10.00"), "USD"), "changed my mind"),
             byARequest());
@@ -556,7 +557,7 @@ class PaymentProcessManagerTest {
         GlobalOffset.initial(),
         STREAM,
         Version.initial(),
-        EventType.fromClass(PaymentEvent.PaymentInitiated.class),
+        TestEventTypes.simpleName(PaymentEvent.PaymentInitiated.class),
         paymentInitiated(PAYMENT),
         new EventMetadata(
             EventId.of("evt-" + UUID.randomUUID()),
@@ -580,16 +581,16 @@ class PaymentProcessManagerTest {
    * command inbox and a dead letter queue.
    */
   private static final class RealBus implements AutoCloseable {
+    private final EventTypeRegistry registry = new StreamRuneConfig().eventTypeRegistry();
     private final InMemoryCommandInbox inbox = new InMemoryCommandInbox();
     private final RefusingStore store =
         new RefusingStore(
-            new InMemoryEventStore(
-                    new StreamRuneConfig().eventTypeRegistry(), new InMemoryCryptoEngine())
-                .withCommandInbox(inbox));
+            new InMemoryEventStore(registry, new InMemoryCryptoEngine()).withCommandInbox(inbox));
     private final InMemoryDeadLetterQueue deadLetters = new InMemoryDeadLetterQueue();
     private final VirtualThreadCommandBus bus =
         VirtualThreadCommandBus.builder()
             .eventStore(store)
+            .eventTypeRegistry(registry)
             .locker(new LocalStripedLocker(16))
             .retryPolicy(new RetryPolicy(1, Duration.ofMillis(1), 1.0))
             .objectMapper(new ObjectMapper())
@@ -794,7 +795,7 @@ class PaymentProcessManagerTest {
               GlobalOffset.of(++offset),
               streamId,
               new Version(stream.size() + 1L),
-              EventType.fromClass(event.getClass()),
+              TestEventTypes.simpleName(event.getClass()),
               event,
               metadata));
     }

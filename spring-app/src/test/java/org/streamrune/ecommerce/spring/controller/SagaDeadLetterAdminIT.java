@@ -24,7 +24,6 @@ import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
@@ -37,6 +36,7 @@ import org.streamrune.ecommerce.domain.order.OrderState;
 import org.streamrune.ecommerce.domain.saga.OrderFulfillmentStatus;
 import org.streamrune.ecommerce.spring.AbstractIntegrationTest;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Verifies the saga recovery endpoints of {@link AdminController}: dead-letter listing, faulted
@@ -104,7 +104,7 @@ class SagaDeadLetterAdminIT extends AbstractIntegrationTest {
                     GlobalOffset.initial(),
                     streamId,
                     Version.initial().next(),
-                    EventType.fromClass(InventoryEvent.StockReserved.class),
+                    TestEventTypes.simpleName(InventoryEvent.StockReserved.class),
                     event,
                     SagaEnvelopes.metadataCausedBy(OrderFulfillmentState.class, sagaId))),
             Version.initial());
@@ -134,7 +134,7 @@ class SagaDeadLetterAdminIT extends AbstractIntegrationTest {
             sagaId,
             SagaType.fromClass(OrderFulfillmentState.class),
             eventOffset,
-            EventType.fromClass(InventoryEvent.StockReserved.class),
+            TestEventTypes.simpleName(InventoryEvent.StockReserved.class),
             "java.lang.RuntimeException",
             "simulated poison for admin IT",
             Instant.now()));
