@@ -13,7 +13,7 @@ configure<com.diffplug.gradle.spotless.SpotlessExtension> {
 
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-web")
-    implementation("org.springframework.boot:spring-boot-starter-amqp")
+    implementation("org.springframework.boot:spring-boot-starter-rabbitmq")
 
     testImplementation(libs.spring.boot.starter.test)
     testImplementation(libs.testcontainers.rabbitmq)

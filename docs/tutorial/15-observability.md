@@ -101,7 +101,7 @@ implementation("io.micrometer:micrometer-tracing-bridge-otel")
 implementation("io.opentelemetry:opentelemetry-exporter-otlp")
 ```
 
-The first is Spring Boot's OpenTelemetry SDK, an `OpenTelemetry` bean, and its tracing configuration (sampler, span processors, the OTLP exporter's settings). The second is Micrometer's bridge to it: Spring MVC observes every HTTP request, and the bridge turns the observation into a span, so a request is the parent span of the command it dispatches. The third is the OTLP exporter. Spring Boot manages their versions; the `opentelemetry-api` line of Chapter 1 takes the catalog's version, `1.62.0`, the one Spring Boot 4.1 manages, so the API and the SDK match. The demo does not add `spring-boot-starter-opentelemetry`: it also brings Micrometer's OTLP registry, which would take the place of the `SimpleMeterRegistry` of Step 2 and push the meters to an OTLP endpoint.
+The first is Spring Boot's OpenTelemetry SDK, an `OpenTelemetry` bean, and its tracing configuration (sampler, span processors, the OTLP exporter's settings). The second is Micrometer's bridge to it: Spring MVC observes every HTTP request, and the bridge turns the observation into a span, so a request is the parent span of the command it dispatches. The third is the OTLP exporter. Spring Boot manages their versions; the `opentelemetry-api` line of Chapter 1 takes the catalog's version, `1.68.0`, the one Spring Boot 4.2 manages, so the API and the SDK match. The demo does not add `spring-boot-starter-opentelemetry`: it also brings Micrometer's OTLP registry, which would take the place of the `SimpleMeterRegistry` of Step 2 and push the meters to an OTLP endpoint.
 
 Then configure the tracing in `spring-app/src/main/resources/application.yml`:
 
