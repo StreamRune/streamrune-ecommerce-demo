@@ -297,14 +297,13 @@ Insert a product *without* a category field by writing a raw v1 event directly i
 
 ```bash
 docker compose exec -T postgres psql -U postgres -d streamrune_ecommerce <<'SQL'
-WITH reserved AS (
-  UPDATE global_offset_sequence SET next_value = next_value + 1 WHERE id = 1
-  RETURNING next_value AS global_offset
+WITH lane AS (
+  SELECT streamrune_take_offsets(1) AS last
 )
 INSERT INTO event_stream
   (global_offset, aggregate_type, aggregate_id, version, event_type, payload, metadata, schema_version)
 SELECT
-  reserved.global_offset,
+  lane.last,
   'product',
   'p-legacy',
   1,
@@ -317,13 +316,13 @@ SELECT
     'timestamp',     extract(epoch FROM now()),
     'baggage',       '{}'::jsonb),
   1
-FROM reserved;
+FROM lane;
 SQL
 ```
 
 The `SELECT` lists one value per column, in the order of the column list. A few notes on the columns:
 
-- `global_offset` is the row's position in the global stream. It has no default: the framework's append reserves it from the single-row `global_offset_sequence` table in the statement that writes the events, its last one before the commit. It holds that row's lock until the transaction commits, which keeps offsets gapless and in commit order. The `WITH reserved AS (UPDATE … RETURNING next_value)` CTE locks the same row and reserves the same way, so the hand-written row gets the next offset and the application's own appends carry on after it without a collision.
+- `global_offset` is the row's position in the global stream. It has no default: the framework's append takes the global write lane by calling `streamrune_take_offsets(n)`, which locks the single row of `global_offset_lock` and returns the last offset of a block of `n` numbers above `max(global_offset)`; the append numbers its events `last - n + 1 .. last` and holds the lock until the transaction commits, which keeps offsets gapless and in commit order. The hand-written insert calls the same function, once, from a CTE, under the default `READ COMMITTED`, and inserts exactly one row, so the row gets the next offset and the application's own appends carry on after it without a collision. Take the offsets of a row you write by hand this way only: a call per row, or a number of your own, leaves gaps or collides with a concurrent append.
 - `aggregate_type` is the name the product decider was registered under (`ProductState.TYPE`, `product`) and `aggregate_id` is the id — together they are the stream; there is no composed stream-id column, and a `CHECK` refuses a type outside `[a-z][a-z0-9_]{0,31}`.
 - `version` is the per-stream sequence number (NOT NULL, no default): `1` for the first event of the `p-legacy` stream.
 - `payload` is the v1 JSON — no `category` key.
