@@ -491,7 +491,7 @@ There are no Spring mocks, no Mockito, no in-memory databases. The entire aggreg
 
 ### Step 5 — Wire the event type registry
 
-The `EventStore` serialises events to JSON and needs to map between the wire type name and the Java class. StreamRune's Spring auto-configuration picks this up automatically: expose an `EventTypeRegistry` bean and the `postgresEventStoreFactory` auto-config builds and wires the `EventStore` for you, along with any `EventUpcaster` and `CryptoEngine` beans you declare later (chapters 4 and 6).
+Every event is stored with a type name next to its JSON payload, and read back as the Java class that name stands for. An `EventTypeRegistry` holds both directions, and both sides of the application use it: the command bus names every event it appends through it, and the event store reads each stored name back as its class. StreamRune's Spring auto-configuration picks the registry up automatically: expose an `EventTypeRegistry` bean and the `postgresEventStoreFactory` auto-config builds and wires the `EventStore` for you, along with any `EventUpcaster` and `CryptoEngine` beans you declare later (chapters 4 and 6). The `commandBus` bean below takes the same bean.
 
 You created `spring-app/src/main/java/org/streamrune/ecommerce/spring/config/StreamRuneConfig.java` in chapter 1 (Step 7c) with the `legacyObjectMapper` bean, which stays: later chapters wire beans that inject a Jackson 2.x `ObjectMapper` by type. This chapter adds two beans, `eventTypeRegistry` and `commandBus`. Replace the file with this version, the whole class as it stands at the end of the chapter:
 
@@ -520,28 +520,25 @@ public class StreamRuneConfig {
   }
 
   /**
-   * Exposes the event registry for the auto-configured {@code postgresEventStoreFactory} to pick up
-   * via {@code ObjectProvider<EventTypeRegistry>}.
+   * The event registry: the name each event and aggregate state is stored under. The
+   * auto-configured {@code postgresEventStoreFactory} picks it up via {@code
+   * ObjectProvider<EventTypeRegistry>} and reads events back through it, and {@link #commandBus}
+   * names every event it appends through it.
    */
   @Bean
   public EventTypeRegistry eventTypeRegistry() {
     return SimpleEventTypeRegistry.builder()
-        // Product events
-        .registerEvent(
-            "ProductCreated",
-            org.streamrune.ecommerce.domain.product.ProductEvent.ProductCreated.class)
-        .registerEvent(
-            "PriceUpdated", org.streamrune.ecommerce.domain.product.ProductEvent.PriceUpdated.class)
-        .registerEvent(
-            "ProductDiscontinued",
-            org.streamrune.ecommerce.domain.product.ProductEvent.ProductDiscontinued.class)
+        // Every event record of a sealed event interface, under its simple name ("ProductCreated")
+        .registerSealed(org.streamrune.ecommerce.domain.product.ProductEvent.class)
         .build();
   }
 
   @Bean
-  public VirtualThreadCommandBus commandBus(EventStore store) {
+  public VirtualThreadCommandBus commandBus(
+      EventStore store, EventTypeRegistry eventTypeRegistry) {
     return VirtualThreadCommandBus.builder()
         .eventStore(store)
+        .eventTypeRegistry(eventTypeRegistry)
         .register(
             ProductState.TYPE,
             ProductCommand.class,
@@ -560,9 +557,9 @@ public class StreamRuneConfig {
 
 Four things worth noting here:
 
-1. The file imports the framework's packages whole — `org.streamrune.core.*` here, `org.streamrune.runtime.*` and later `org.streamrune.postgres.*` — and names the event classes in the registry by their full names, as the demo's own file does. That keeps the import list short while the class grows chapter by chapter; every type the listings use resolves through these imports, and each chapter's listing shows the complete import list.
+1. The file imports the framework's packages whole — `org.streamrune.core.*` here, `org.streamrune.runtime.*` and later `org.streamrune.postgres.*` — and names the event interfaces in the registry by their full names, as the demo's own file does. That keeps the import list short while the class grows chapter by chapter; every type the listings use resolves through these imports, and each chapter's listing shows the complete import list.
 
-2. `SimpleEventTypeRegistry` maps the string name used in the JSON payload (e.g. `"ProductCreated"`) to the Java class used for deserialisation. These names become part of your persisted data — choose them deliberately, because renaming them later requires an event upcaster (covered in chapter 4).
+2. `SimpleEventTypeRegistry` gives every event class one **canonical name**: the name the command bus stores the event under, in the `event_type` column, and the name the event store reads back as that class. `registerSealed(ProductEvent.class)` registers every record of the sealed `ProductEvent` interface under its simple name — `ProductCreated`, `PriceUpdated`, `ProductDiscontinued` — and a record added to the interface later is registered by the same call. The other ways to register: `registerEvent("ProductCreated", ProductCreated.class)` names one class explicitly, and `registerSealed(ProductEvent.class, leaf -> "product." + leaf.getSimpleName())` names a whole hierarchy by a rule of your own, which two hierarchies whose records share a simple name need. The command bus takes the registry (`.eventTypeRegistry(eventTypeRegistry)`) and refuses an event whose class the registry cannot name with `UnregisteredEventClassException`, before anything is stored. These names become part of your persisted data, so choose them deliberately. Renaming a record changes the name `registerSealed` gives it; the rows stored under the earlier name stay readable through an **alias**, `registerEventAlias("ProductAdded", ProductCreated.class)`, a name the store reads as the class and never writes. A change to an event's shape rather than its name is the job of an upcaster (chapter 4).
 
 3. The `EventStore` bean itself is **not** declared here. The `streamrune-spring` auto-configuration provides a `postgresEventStoreFactory` that discovers the `EventTypeRegistry` bean (via `ObjectProvider`) and constructs the `PostgresEventStore` automatically. It also discovers any `EventUpcaster` and `CryptoEngine` beans you declare in later chapters. The same factory created the schema on the application's first start (`streamrune.event-store.schema.auto-initialize: true` in `application.yml`, Chapter 1), so the tables this bean writes to are already there.
 
@@ -718,7 +715,7 @@ curl http://localhost:8080/api/products
 - **Sealed interfaces** for commands and events make `switch` expressions exhaustive — the compiler tells you when you miss a case.
 - **Records** are ideal for commands, events, and state: immutable, with value equality and zero boilerplate.
 - **`DeciderFixture`** provides a given/when/then test harness that exercises the full aggregate lifecycle — load, decide, evolve — without any infrastructure dependencies.
-- **`SimpleEventTypeRegistry`** maps string event type names to Java classes, decoupling the serialisation wire format from the class hierarchy. Expose it as an `EventTypeRegistry` bean and StreamRune's Spring auto-configuration builds the `EventStore` from it — no explicit `PostgresEventStore` bean needed.
+- **`SimpleEventTypeRegistry`** gives every event class one canonical name, the name stored with the event, and reads it back as that class; `registerSealed` registers a whole sealed event interface under the simple names of its records, and an alias keeps a former name readable. Expose it as an `EventTypeRegistry` bean: StreamRune's Spring auto-configuration builds the `EventStore` from it — no explicit `PostgresEventStore` bean needed — and the `commandBus` bean names its events through it.
 - **`VirtualThreadCommandBus`** routes commands to the correct `Decider`, manages the load/decide/persist cycle, and runs each command on a virtual thread — so the application handles thousands of concurrent commands without thread pool exhaustion.
 - **Stream ID extractor** is the switch expression that maps any command subtype to its aggregate ID, telling the `CommandBus` which event stream to load.
 

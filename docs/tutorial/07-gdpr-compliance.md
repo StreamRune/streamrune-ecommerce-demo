@@ -440,34 +440,17 @@ public class StreamRuneConfig {
   }
 
   /**
-   * Exposes the event registry for the auto-configured {@code postgresEventStoreFactory} to pick up
-   * via {@code ObjectProvider<EventTypeRegistry>}.
+   * The event registry: the name each event and aggregate state is stored under. The
+   * auto-configured {@code postgresEventStoreFactory} picks it up via {@code
+   * ObjectProvider<EventTypeRegistry>} and reads events back through it, and {@link #commandBus}
+   * names every event it appends through it.
    */
   @Bean
   public EventTypeRegistry eventTypeRegistry() {
     return SimpleEventTypeRegistry.builder()
-        // Product events
-        .registerEvent(
-            "ProductCreated",
-            org.streamrune.ecommerce.domain.product.ProductEvent.ProductCreated.class)
-        .registerEvent(
-            "PriceUpdated", org.streamrune.ecommerce.domain.product.ProductEvent.PriceUpdated.class)
-        .registerEvent(
-            "ProductDiscontinued",
-            org.streamrune.ecommerce.domain.product.ProductEvent.ProductDiscontinued.class)
-        // Customer events
-        .registerEvent(
-            "CustomerRegistered",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.CustomerRegistered.class)
-        .registerEvent(
-            "ProfileUpdated",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.ProfileUpdated.class)
-        .registerEvent(
-            "DataExportRequested",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.DataExportRequested.class)
-        .registerEvent(
-            "CustomerForgotten",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.CustomerForgotten.class)
+        // Every event record of a sealed event interface, under its simple name ("ProductCreated")
+        .registerSealed(org.streamrune.ecommerce.domain.product.ProductEvent.class)
+        .registerSealed(org.streamrune.ecommerce.domain.customer.CustomerEvent.class)
         .build();
   }
 
@@ -494,9 +477,12 @@ public class StreamRuneConfig {
 
   @Bean
   public VirtualThreadCommandBus commandBus(
-      EventStore store, BeanValidationInterceptor validation) {
+      EventStore store,
+      EventTypeRegistry eventTypeRegistry,
+      BeanValidationInterceptor validation) {
     return VirtualThreadCommandBus.builder()
         .eventStore(store)
+        .eventTypeRegistry(eventTypeRegistry)
         .interceptors(validation)
         .register(
             ProductState.TYPE,

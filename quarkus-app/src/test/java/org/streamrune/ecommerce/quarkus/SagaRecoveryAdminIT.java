@@ -27,7 +27,6 @@ import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.AggregateId;
-import org.streamrune.core.types.EventType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
@@ -41,6 +40,7 @@ import org.streamrune.ecommerce.domain.saga.OrderFulfillmentStatus;
 import org.streamrune.runtime.SagaEventPathRetention;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.test.SagaEnvelopes;
+import org.streamrune.test.TestEventTypes;
 
 /**
  * Saga recovery in the Quarkus app: the order-fulfillment saga runner is a bean, so the framework
@@ -337,7 +337,7 @@ class SagaRecoveryAdminIT {
                     GlobalOffset.initial(),
                     streamId,
                     Version.initial().next(),
-                    EventType.fromClass(InventoryEvent.StockReserved.class),
+                    TestEventTypes.simpleName(InventoryEvent.StockReserved.class),
                     event,
                     SagaEnvelopes.metadataCausedBy(OrderFulfillmentState.class, sagaId))),
             Version.initial());
@@ -350,7 +350,7 @@ class SagaRecoveryAdminIT {
             sagaId,
             SAGA_TYPE,
             eventOffset,
-            EventType.fromClass(InventoryEvent.StockReserved.class),
+            TestEventTypes.simpleName(InventoryEvent.StockReserved.class),
             "java.lang.RuntimeException",
             "simulated poison for admin IT",
             Instant.now()));

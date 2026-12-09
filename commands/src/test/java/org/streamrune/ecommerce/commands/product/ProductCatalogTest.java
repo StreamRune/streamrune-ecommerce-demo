@@ -29,9 +29,7 @@ class ProductCatalogTest {
    */
   private static final EventTypeRegistry PRODUCT_TYPES =
       SimpleEventTypeRegistry.builder()
-          .registerEvent(ProductEvent.ProductCreated.class)
-          .registerEvent(ProductEvent.PriceUpdated.class)
-          .registerEvent(ProductEvent.ProductDiscontinued.class)
+          .registerSealed(ProductEvent.class)
           .registerState("ProductState", ProductState.class)
           .build();
 
@@ -86,6 +84,7 @@ class ProductCatalogTest {
     ProductDecider decider = new ProductDecider();
     return InMemoryCommandBus.builder()
         .eventStore(eventStore)
+        .eventTypeRegistry(PRODUCT_TYPES)
         .register(
             registration(
                 ProductCommand.CreateProduct.class,

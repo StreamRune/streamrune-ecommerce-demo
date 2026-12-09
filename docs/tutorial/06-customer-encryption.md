@@ -503,24 +503,13 @@ It needs the import of `org.streamrune.runtime.gdpr.ForgetSubjectService`.
 
 ### Step 5 — Register Customer events in the EventTypeRegistry
 
-Still in `StreamRuneConfig.java`, add the four Customer event types to the `SimpleEventTypeRegistry` inside the `eventTypeRegistry` bean (alongside the four product events from chapter 2):
+Still in `StreamRuneConfig.java`, register the Customer events in the `SimpleEventTypeRegistry` inside the `eventTypeRegistry` bean, after the product events from chapter 2. One call registers the four records of the sealed `CustomerEvent` interface:
 
 ```java
-.registerEvent(
-    "CustomerRegistered",
-    org.streamrune.ecommerce.domain.customer.CustomerEvent.CustomerRegistered.class)
-.registerEvent(
-    "ProfileUpdated",
-    org.streamrune.ecommerce.domain.customer.CustomerEvent.ProfileUpdated.class)
-.registerEvent(
-    "DataExportRequested",
-    org.streamrune.ecommerce.domain.customer.CustomerEvent.DataExportRequested.class)
-.registerEvent(
-    "CustomerForgotten",
-    org.streamrune.ecommerce.domain.customer.CustomerEvent.CustomerForgotten.class)
+.registerSealed(org.streamrune.ecommerce.domain.customer.CustomerEvent.class)
 ```
 
-The string names (`"CustomerRegistered"`, etc.) are the wire-format type names stored in the `event_type` column. Choose them deliberately — they are part of your persisted data contract.
+Each record is stored under its simple name (`CustomerRegistered`, `ProfileUpdated`, `DataExportRequested`, `CustomerForgotten`) in the `event_type` column. The names are part of your persisted data contract (chapter 2, Step 5), and the command bus refuses to store an event whose class the registry cannot name.
 
 ### Step 6 — Register the CustomerDecider in the CommandBus
 
@@ -833,34 +822,17 @@ public class StreamRuneConfig {
   }
 
   /**
-   * Exposes the event registry for the auto-configured {@code postgresEventStoreFactory} to pick up
-   * via {@code ObjectProvider<EventTypeRegistry>}.
+   * The event registry: the name each event and aggregate state is stored under. The
+   * auto-configured {@code postgresEventStoreFactory} picks it up via {@code
+   * ObjectProvider<EventTypeRegistry>} and reads events back through it, and {@link #commandBus}
+   * names every event it appends through it.
    */
   @Bean
   public EventTypeRegistry eventTypeRegistry() {
     return SimpleEventTypeRegistry.builder()
-        // Product events
-        .registerEvent(
-            "ProductCreated",
-            org.streamrune.ecommerce.domain.product.ProductEvent.ProductCreated.class)
-        .registerEvent(
-            "PriceUpdated", org.streamrune.ecommerce.domain.product.ProductEvent.PriceUpdated.class)
-        .registerEvent(
-            "ProductDiscontinued",
-            org.streamrune.ecommerce.domain.product.ProductEvent.ProductDiscontinued.class)
-        // Customer events
-        .registerEvent(
-            "CustomerRegistered",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.CustomerRegistered.class)
-        .registerEvent(
-            "ProfileUpdated",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.ProfileUpdated.class)
-        .registerEvent(
-            "DataExportRequested",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.DataExportRequested.class)
-        .registerEvent(
-            "CustomerForgotten",
-            org.streamrune.ecommerce.domain.customer.CustomerEvent.CustomerForgotten.class)
+        // Every event record of a sealed event interface, under its simple name ("ProductCreated")
+        .registerSealed(org.streamrune.ecommerce.domain.product.ProductEvent.class)
+        .registerSealed(org.streamrune.ecommerce.domain.customer.CustomerEvent.class)
         .build();
   }
 
@@ -882,9 +854,12 @@ public class StreamRuneConfig {
 
   @Bean
   public VirtualThreadCommandBus commandBus(
-      EventStore store, BeanValidationInterceptor validation) {
+      EventStore store,
+      EventTypeRegistry eventTypeRegistry,
+      BeanValidationInterceptor validation) {
     return VirtualThreadCommandBus.builder()
         .eventStore(store)
+        .eventTypeRegistry(eventTypeRegistry)
         .interceptors(validation)
         .register(
             ProductState.TYPE,

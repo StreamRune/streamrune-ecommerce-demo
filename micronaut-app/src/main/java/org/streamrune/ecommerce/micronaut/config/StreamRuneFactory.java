@@ -150,38 +150,22 @@ public class StreamRuneFactory {
     return new OwnerOrAdminQueries(customerProjection, orderProjection);
   }
 
+  /**
+   * The event registry: the name each event and aggregate state is stored under. The event store
+   * reads events back through it, and the command bus the integration builds names every event it
+   * appends through it.
+   */
   @Singleton
   public EventTypeRegistry eventTypeRegistry() {
     return SimpleEventTypeRegistry.builder()
-        // Product events
-        .registerEvent("ProductCreated", ProductEvent.ProductCreated.class)
-        .registerEvent("PriceUpdated", ProductEvent.PriceUpdated.class)
-        .registerEvent("ProductDiscontinued", ProductEvent.ProductDiscontinued.class)
-        // Order events
-        .registerEvent("OrderPlaced", OrderEvent.OrderPlaced.class)
-        .registerEvent("OrderConfirmed", OrderEvent.OrderConfirmed.class)
-        .registerEvent("OrderShipped", OrderEvent.OrderShipped.class)
-        .registerEvent("OrderDelivered", OrderEvent.OrderDelivered.class)
-        .registerEvent("OrderCancelled", OrderEvent.OrderCancelled.class)
-        // Customer events — CustomerRegistered/ProfileUpdated carry @Encrypted PII fields, so they
-        // must be registered for the wired PostgresCryptoEngine to encrypt them at rest.
-        .registerEvent("CustomerRegistered", CustomerEvent.CustomerRegistered.class)
-        .registerEvent("ProfileUpdated", CustomerEvent.ProfileUpdated.class)
-        .registerEvent("DataExportRequested", CustomerEvent.DataExportRequested.class)
-        .registerEvent("CustomerForgotten", CustomerEvent.CustomerForgotten.class)
-        // Payment events
-        .registerEvent("PaymentInitiated", PaymentEvent.PaymentInitiated.class)
-        .registerEvent("PaymentCaptured", PaymentEvent.PaymentCaptured.class)
-        .registerEvent("PaymentRefunded", PaymentEvent.PaymentRefunded.class)
-        .registerEvent("PaymentFailed", PaymentEvent.PaymentFailed.class)
-        .registerEvent("PaymentVoided", PaymentEvent.PaymentVoided.class)
-        // Inventory events
-        .registerEvent("StockReserved", InventoryEvent.StockReserved.class)
-        .registerEvent("StockReservationRefused", InventoryEvent.StockReservationRefused.class)
-        .registerEvent("StockReleased", InventoryEvent.StockReleased.class)
-        .registerEvent("ReservationConfirmed", InventoryEvent.ReservationConfirmed.class)
-        .registerEvent("ShipmentReceived", InventoryEvent.ShipmentReceived.class)
-        .registerEvent("InventoryAdjusted", InventoryEvent.InventoryAdjusted.class)
+        // Every event record of a sealed event interface, under its simple name ("ProductCreated")
+        .registerSealed(ProductEvent.class)
+        .registerSealed(OrderEvent.class)
+        // CustomerRegistered and ProfileUpdated carry @Encrypted PII fields, so they must be
+        // registered for the wired PostgresCryptoEngine to encrypt them at rest.
+        .registerSealed(CustomerEvent.class)
+        .registerSealed(PaymentEvent.class)
+        .registerSealed(InventoryEvent.class)
         // Aggregate state types — required so the command bus's snapshot policy can persist and
         // rehydrate snapshots. Without these, every snapshot save fails best-effort with
         // "state type 'XxxState' does not resolve in the EventTypeRegistry" and floods the log.
