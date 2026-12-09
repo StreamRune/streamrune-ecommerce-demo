@@ -4,7 +4,7 @@
 # build in settings.gradle.kts.
 streamrune = "1.0.0-alpha-SNAPSHOT"
 # Frameworks
-spring-boot = "4.1.1"
+spring-boot = "4.2.0"
 spring-dependency-management = "1.1.7"
 quarkus = "3.40.1.1"
 micronaut = "5.2.27"
@@ -20,7 +20,7 @@ micronaut-micrometer = "6.1.0"
 micronaut-tracing = "8.3.0"
 
 # Core
-# spring-app runs the Jackson that Spring Boot manages (2.21.5); this version reaches the shared
+# spring-app runs the Jackson that Spring Boot manages (2.21.8); this version reaches the shared
 # modules, quarkus-app and micronaut-app.
 jackson = "2.22.4"
 postgresql = "42.7.15"
@@ -33,14 +33,14 @@ slf4j = "2.0.20"
 # Validation
 jakarta-validation = "3.0.2"
 # micronaut-app's command validator; the version Spring Boot manages for spring-app.
-hibernate-validator = "9.1.3.Final"
+hibernate-validator = "9.1.6.Final"
 
 # Messaging
 rabbitmq = "5.25.0"
 
 # Observability
-# The OpenTelemetry version Spring Boot 4.1 manages: spring-app's API matches the SDK of its tracing.
-opentelemetry = "1.62.0"
+# The OpenTelemetry version Spring Boot 4.2 manages: spring-app's API matches the SDK of its tracing.
+opentelemetry = "1.68.0"
 # The OpenTelemetry version micronaut-tracing 8.3 builds on: micronaut-app's OTLP exporter matches
 # the SDK that module brings. Spring Boot and Quarkus manage the OpenTelemetry of their apps.
 opentelemetry-micronaut = "1.64.0"

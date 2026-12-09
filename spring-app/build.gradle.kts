@@ -77,7 +77,7 @@ dependencies {
     implementation("org.streamrune:streamrune-postgres-crypto:$sr")
     implementation("org.streamrune:streamrune-runtime:$sr")
     implementation("org.streamrune:streamrune-rabbitmq-outbox:$sr")
-    implementation("org.springframework.boot:spring-boot-starter-amqp")
+    implementation("org.springframework.boot:spring-boot-starter-rabbitmq")
     // The OpenTelemetry API at the version Spring Boot manages, the one of the SDK below.
     implementation(libs.opentelemetry.api)
     // Tracing: Spring Boot's OpenTelemetry SDK bean, which the framework's StreamRuneTracing traces
