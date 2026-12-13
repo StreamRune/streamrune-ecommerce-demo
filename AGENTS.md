@@ -162,8 +162,9 @@ In `frontend/`, after `npm ci`:
   listings of `docker-compose.yml`, `Dockerfile.backend` and `notifications-service/Dockerfile`
   against the repository's files (an earlier Compose listing is the file with the later chapters'
   services left out; every Compose or Dockerfile block is one of them);
-  `TutorialNotificationsExcerptsTest` checks that every code block of chapter 13's step on the
-  notifications service, a Quarkus module the reader copies, is a part of the module's sources;
+  `TutorialNotificationsServiceTest` checks that every code block of chapter 13's step on the
+  notifications service, a Quarkus module the reader copies, is a part of the module's sources,
+  and that chapter 1's root build sets every root property the module's build file reads;
   `TutorialCatalogListingTest` checks chapter 1's excerpt of `gradle/libs.versions.toml` against
   the catalog, and `VersionCatalogAliasesTest` that every alias and version of the catalog is used
   by a build file of the demo or a build listing of the tutorial, a `kotlin` or `kts` block (the

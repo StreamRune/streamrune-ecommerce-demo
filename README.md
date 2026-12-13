@@ -264,7 +264,8 @@ curl "http://localhost:8080/api/orders?page=0&size=50" -H "X-User-Id: admin-1" -
 `notifications-service/` is a small Quarkus application on StreamRune's SQLite backend
 (`streamrune.backend=sqlite`), the e-shop's consumer of the integration events its outbox publishes.
 It runs as one instance and keeps only its own data, so it needs no database server: its event store,
-its read model and their checkpoints live in one SQLite file (`/data/notifications.db` on the
+its read model and their checkpoints, and the audit of every command it runs (`audit_log`, one row
+per delivery, a redelivered one included), live in one SQLite file (`/data/notifications.db` on the
 `notifications-data` volume in Compose). Nothing is shared with the e-shop, which runs on
 PostgreSQL; the transactional outbox and RabbitMQ connect the two.
 
@@ -273,17 +274,18 @@ PostgreSQL; the transactional outbox and RabbitMQ connect the two.
   broker delivers twice is recorded once, before and after a restart.
 - The consumer uses the plain RabbitMQ client with manual acks: the append commits, then the
   message is acked. A crash between the two redelivers the message, and the decider appends nothing
-  for it. A message without an entry id is logged and rejected without requeue.
+  for it. A message without an entry id, or one the framework refuses for good (a body the event
+  store cannot store), is logged and rejected without requeue.
 - The `received_notification` projection writes the rows of `GET /received` and its checkpoint in
   one transaction. The rows are kept; the endpoint shows the newest 200.
 
 Chapter 13 of the tutorial walks through it ([Step 5](docs/tutorial/13-inventory-outbox.md#step-5-the-notifications-service-quarkus-on-sqlite)).
-Measured once on an Apple M1 Max (macOS, 64 GB) against an empty file, with the broker running:
+Measured on an Apple M1 Max (macOS, 64 GB) with the broker running, on an empty file and again on the file a first run left:
 
 | Run | Start (Quarkus' "started in") | Resident memory after start |
 |-----|-------------------------------|-----------------------------|
-| JVM, `java -jar build/quarkus-app/quarkus-run.jar` (Temurin 25.0.5, default heap) | 1.4 to 1.8 s | 190 to 230 MB |
-| Native image (GraalVM CE 25.0.1) | 0.7 s | 97 MB |
+| JVM, `java --enable-preview --enable-native-access=ALL-UNNAMED -jar build/quarkus-app/quarkus-run.jar` (Temurin 25.0.5, default heap) | 1.4 to 1.8 s | 190 to 230 MB |
+| Native image (GraalVM CE 25.0.1), six starts of the smoke test | 0.7 to 1.1 s | 97 to 98 MB |
 
 SQLite fits because the service is one process with its own data. With more than one instance, a
 service that must stay up when one instance fails, other processes that read the data, or writes
@@ -300,6 +302,7 @@ All projections use explicit lowercase names to keep naming consistent and avoid
 | `OrderProjection` | `orders` | `orders_view` |
 | `CustomerProjection` | `customers` | `customers_view` |
 | `InventoryProjection` | `inventory` | `inventory_view` |
+| `ReceivedNotificationsProjection` (notifications service, SQLite) | `received_notification` | `received_notification_view`: `id` is the outbox entry id, `data` the row as JSON |
 
 ## Tutorial
 

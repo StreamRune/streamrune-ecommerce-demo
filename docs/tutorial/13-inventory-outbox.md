@@ -2141,9 +2141,9 @@ management:
 
 The `notifications-service` is a separate, headless application: Quarkus, with StreamRune on its SQLite backend. It consumes the `streamrune.integration` queue with the plain RabbitMQ Java client and exposes two endpoints on port 8090: `GET /received`, which returns the newest 200 received integration events to an `ADMIN`, and `GET /health`, an open `200` without a body. It runs independently of the e-shop — no access to the e-shop's database; its own event store in its own file; nothing shared with the e-shop. That decoupling is the whole point of the outbox pattern.
 
-**Why SQLite here.** The service runs as one instance and keeps only its own data: the events it received and the list it shows. Everything StreamRune stores for it — the event log, the read model and their checkpoints — lives in one SQLite file next to the service, with no database server to run. The e-shop is the opposite case, and it runs on PostgreSQL: it runs as more than one instance (Chapter 17), it must stay up when one of them fails, and its writes must not queue behind one write lock. A notifications service that needed any of that — a second instance (StreamRune refuses a second process on a SQLite file), other processes that read its data, or a lot more of it — would move to PostgreSQL; its code would not change, only `streamrune.backend` and the `DataSource`.
+**Why SQLite here.** The service runs as one instance and keeps only its own data: the events it received and the list it shows. Everything StreamRune stores for it — the event log, the read model and their checkpoints, and the audit of every command it runs (`audit_log`, one row per delivery, a redelivered one included) — lives in one SQLite file next to the service, with no database server to run. The e-shop is the opposite case, and it runs on PostgreSQL: it runs as more than one instance (Chapter 17), it must stay up when one of them fails, and its writes must not queue behind one write lock. A notifications service that needed any of that — a second instance (StreamRune refuses a second process on a SQLite file), other processes that read its data, or a lot more of it — would move to PostgreSQL; its code would not change, only `streamrune.backend` and the `DataSource`.
 
-This tutorial builds the e-shop on Spring Boot; the notifications service is its one Quarkus module. Copy the `notifications-service/` directory of the demo's repository into your project (its `build.gradle.kts`, `Dockerfile`, `src/main` and `src/test`), and register it as below. The rest of this step walks through what it holds.
+This tutorial builds the e-shop on Spring Boot; the notifications service is its one Quarkus module. Copy the `notifications-service/` directory of the demo's repository into your project (its `build.gradle.kts`, `Dockerfile`, `src/main` and `src/test`), and register it as below. The rest of this step walks through what it holds. Its build file takes from your version catalog the `quarkus` plugin and the `quarkus-bom`, `rabbitmq-client`, `testcontainers-rabbitmq`, `testcontainers-junit`, `awaitility` and `assertj-core` entries, which the complete catalog of Chapter 1 has, and from your root build file the `graalJitWorkaround` list that Chapter 1's root build hands on.
 
 **5a. Register the module in `settings.gradle.kts`.** Add it to the `include(...)` call alongside the other modules:
 
@@ -2193,9 +2193,21 @@ Deduplication is the decider's decision. An empty decision appends nothing, and 
 **5c. The consumer: ack after commit.** `IntegrationEventConsumer` opens its own connection when the application starts, declares the same exchange, queue and binding as the e-shop's publisher (Step 4), and consumes with manual acks and a prefetch of ten. The entry id is the AMQP `messageId`, or the `X-Outbox-Entry-Id` header when there is none; the e-shop sets both. For each delivery the append commits first, and the ack follows:
 
 ```java
+      CommandBus.CommandResult result;
       try {
-        commandBus.execute(command);
+        result = commandBus.execute(command);
       } catch (RuntimeException e) {
+        if (CommandFailureClassification.isPermanentRejection(e)) {
+          // Refused for good: every redelivery is refused the same way.
+          LOG.error(
+              "Rejected entry {} of type {}: {}: {}",
+              entryId,
+              loggedType,
+              e.getClass().getSimpleName(),
+              e.getMessage());
+          channel.basicReject(tag, /* requeue= */ false);
+          return;
+        }
         LOG.warn("Recording entry {} failed; the broker delivers it again", entryId, e);
         pause();
         channel.basicNack(tag, /* multiple= */ false, /* requeue= */ true);
@@ -2204,14 +2216,16 @@ Deduplication is the decider's decision. An empty decision appends nothing, and 
       channel.basicAck(tag, /* multiple= */ false);
 ```
 
-`CommandBus.execute` returns once the append has committed. A failed append is answered with a `basicNack` that requeues the message, after a pause of a second, so a store that fails does not spin the broker. Walk through where the service can die, and every case ends in one notification:
+`CommandBus.execute` returns once the append has committed. A failed append is answered with a `basicNack` that requeues the message (a refusal for good is the exception, below), after a pause of a second, so a store that fails does not spin the broker. Walk through where the service can die, and every case ends in one notification:
 
 - **Before the append commits.** The message is unacked, and the broker delivers it again — after a restart, to the next connection. The append runs then.
 - **After the commit, before the ack.** The message is unacked again and delivered again. The decider finds the stream and decides nothing; the consumer acks. `AckAfterCommitIT` reproduces this: its consumer's connection dies right after the bus returns, and the second delivery appends nothing.
 - **After the ack, before the projection has the row.** The event is in the file; the projection resumes from its checkpoint when the service starts, and the row appears.
 - **After the projection wrote the row, before its checkpoint.** They commit together (5d), so the crash leaves neither, and the projection writes the row again from the checkpoint it had.
 
-A message with no entry id at all is logged at `ERROR` and rejected without requeue. The service does not make an id up: one invented id would merge unrelated messages into one notification. The consumer is plain client code rather than an annotation such as reactive messaging's `@Incoming`, so the order of the commit and the ack is in the code above, where you can read it.
+A message with no entry id at all is logged at `ERROR` and rejected without requeue. The service does not make an id up: one invented id would merge unrelated messages into one notification. A message the framework refuses for good is answered the same way: a body the event store cannot store — a string holding U+0000, which StreamRune refuses as PostgreSQL does — is refused on every delivery, so a requeue would only deliver it again, once a second, for ever. The consumer asks the framework's own classification (`CommandFailureClassification.isPermanentRejection`) which failures those are; every other failure, a busy or unreachable store, is requeued.
+
+A second delivery of an entry the service holds logs `Entry … is recorded already; acked again` instead of the first delivery's `Received integration event`, so the deduplication shows in the log. The client's automatic recovery restores a lost connection with its channel and consumer; it does not restore a consumer the broker cancels — when someone deletes the queue, say — so the service then connects again itself, which declares the queue and consumes it. The consumer is plain client code rather than an annotation such as reactive messaging's `@Incoming`, so the order of the commit and the ack is in the code above, where you can read it.
 
 **5d. The read model and the endpoints.** The `received_notification` projection writes one row per entry id through the SQLite read-model store:
 
@@ -2243,9 +2257,10 @@ streamrune.backend=sqlite
 app.sqlite.path=${APP_SQLITE_PATH:data/notifications.db}
 ```
 
-The `DataSource` is a HikariCP pool the service produces itself (`NotificationsWiring`), with no `quarkus.datasource`. Its URL carries the settings StreamRune reads back from a connection at startup, and refuses to start without:
+The `DataSource` is a HikariCP pool the service produces itself (`NotificationsWiring`), with no `quarkus.datasource`. It names the SQLite driver, so HikariCP creates the driver itself: a Quarkus native image is built without the service loader through which `DriverManager` would find it. Its URL carries the settings StreamRune reads back from a connection at startup, and refuses to start without:
 
 ```java
+    config.setDriverClassName("org.sqlite.JDBC");
     config.setJdbcUrl(
         "jdbc:sqlite:file:"
             + absolute
@@ -2256,7 +2271,7 @@ The `DataSource` is a HikariCP pool the service produces itself (`NotificationsW
 
 The write-ahead log lets reads run beside the one writer, `synchronous=FULL` syncs every commit, a writer waits up to 5 seconds for the write lock, a write transaction takes that lock when it begins, and `secure_delete` overwrites what is deleted. StreamRune holds one connection of the pool for its writes; the reads take the others. It also takes an instance guard, a lock on `notifications.db.lock` next to the file, so a second process on the file fails its start. The SQLite driver loads a native library and the guard calls `flock(2)` through Java's Foreign Function and Memory API, so the JVM runs with `--enable-native-access=ALL-UNNAMED`: the Dockerfile below passes it, and so do the module's tests and its `quarkusDev` and `quarkusRun` tasks.
 
-**5f. Create `notifications-service/Dockerfile`.** The Dockerfile copies the Quarkus application that `quarkusBuild` builds, so build it locally before running `docker compose build`:
+**5f. The Dockerfile, `notifications-service/Dockerfile`.** You copied it with the module. It copies the Quarkus application that `quarkusBuild` builds, so build that locally before running `docker compose build`:
 
 ```dockerfile
 # Pre-built application: run ./gradlew :notifications-service:quarkusBuild locally first, then
@@ -2271,7 +2286,7 @@ EXPOSE 8090
 ENTRYPOINT ["java", "--enable-preview", "--enable-native-access=ALL-UNNAMED", "-jar", "quarkus-run.jar"]
 ```
 
-Compose runs the service on the JVM. The same code builds into a native image (the README's "GraalVM Native Image" section), which starts in well under a second; that build takes minutes, too long for every `docker compose build`.
+Compose runs the service on the JVM. The same code builds into a native image (the README's "GraalVM Native Image" section), which starts in about a second; that build takes minutes, too long for every `docker compose build`.
 
 **5g. Add the broker, the backend and the notifications service to the Compose file.** The backend runs from the JAR that `bootJar` builds, in a container of its own.
 

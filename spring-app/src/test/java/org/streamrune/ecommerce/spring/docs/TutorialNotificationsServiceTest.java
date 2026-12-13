@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
@@ -20,12 +22,23 @@ import org.junit.jupiter.api.Test;
  * indentation and with blank lines left out, are lines of one source file of {@code
  * notifications-service/} in a row. A block whose introducing line names {@code
  * settings.gradle.kts} is the reader's settings file, not the module's, and is left out.
+ *
+ * <p>The copied module's build file reads properties the root build hands it ({@code
+ * rootProject.extra["..."]}). The reader's root build is chapter 1's listing, so each of them is
+ * set there; a property it does not set fails the reader's whole Gradle build, every task of it.
  */
-class TutorialNotificationsExcerptsTest {
+class TutorialNotificationsServiceTest {
 
   private static final Path CHAPTER = Path.of("../docs/tutorial/13-inventory-outbox.md");
 
   private static final Path MODULE = Path.of("../notifications-service");
+
+  private static final Path CHAPTER_ONE = Path.of("../docs/tutorial/01-project-setup.md");
+
+  private static final String ROOT_BUILD_INTRO = "Replace `build.gradle.kts` at the root:";
+
+  private static final Pattern EXTRA_READ =
+      Pattern.compile("rootProject\\.extra\\[\"([^\"]+)\"\\]");
 
   private static final List<String> LANGUAGES = List.of("java", "kotlin", "properties");
 
@@ -55,6 +68,45 @@ class TutorialNotificationsExcerptsTest {
     assertThat(sources).as("source files of notifications-service").hasSizeGreaterThan(5);
     assertThat(blocks).as("code blocks of the step").hasSizeGreaterThanOrEqualTo(6);
     assertThat(problems).as("excerpts that are not the module's code").isEmpty();
+  }
+
+  @Test
+  void everyRootPropertyTheModuleReadsIsSetByTheReadersRootBuild() throws IOException {
+    List<String> reads = new ArrayList<>();
+    Matcher read = EXTRA_READ.matcher(Files.readString(MODULE.resolve("build.gradle.kts")));
+    while (read.find()) {
+      reads.add(read.group(1));
+    }
+    List<String> rootBuild = rootBuildListing();
+
+    assertThat(reads)
+        .as("root properties notifications-service/build.gradle.kts reads")
+        .isNotEmpty();
+    assertThat(rootBuild).as("chapter 1's root build listing").isNotEmpty();
+    assertThat(reads)
+        .as("properties the module reads that chapter 1's root build does not set")
+        .allSatisfy(
+            key ->
+                assertThat(rootBuild)
+                    .anyMatch(line -> line.strip().startsWith("extra[\"" + key + "\"] =")));
+  }
+
+  /** The block after chapter 1's line that introduces the root build file. */
+  private static List<String> rootBuildListing() throws IOException {
+    List<String> lines = Files.readAllLines(CHAPTER_ONE);
+    int intro = indexOf(lines, ROOT_BUILD_INTRO);
+    List<String> block = new ArrayList<>();
+    if (intro < 0) {
+      return block;
+    }
+    int open = intro + 1;
+    while (open < lines.size() && !lines.get(open).strip().startsWith("```")) {
+      open++;
+    }
+    for (int i = open + 1; i < lines.size() && !lines.get(i).strip().startsWith("```"); i++) {
+      block.add(lines.get(i));
+    }
+    return block;
   }
 
   /** The step's code blocks, from its heading to the next step's. */

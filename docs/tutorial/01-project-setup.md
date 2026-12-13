@@ -339,12 +339,14 @@ plugins {
 
 // On JDK 25 the Graal JIT is not supported with StreamRune: a GraalVM JDK must run with
 // -XX:-UseJVMCICompiler (StreamRune's production guide, "Supported JVMs"). The tests and the run
-// tasks get it, after the unlock flag that lets every other JDK 25 accept it.
+// tasks get it, after the unlock flag that lets every other JDK 25 accept it. The notifications
+// service of Chapter 13 reads the list from here for its own run tasks.
 val graalJitWorkaround =
     listOf(
         "-XX:+UnlockExperimentalVMOptions",
         "-XX:-UseJVMCICompiler",
     )
+extra["graalJitWorkaround"] = graalJitWorkaround
 
 subprojects {
     apply(plugin = "java-library")
@@ -409,7 +411,7 @@ subprojects {
 
 > This demo enables Java 25 preview features at compile time (`--enable-preview` on the `JavaCompile` task) and test time (`jvmArgs("--enable-preview")` on the `Test` task). The `bootRun` task does **not** set `--enable-preview` and runs fine because the demo currently uses no Java preview language features at runtime. StreamRune itself uses only finalized Java 25 features and does **not** require the flag — `--enable-preview` here is the demo's own choice, not a framework requirement.
 >
-> **On a GraalVM JDK, the JVM needs `-XX:-UseJVMCICompiler`.** On JDK 25 the Graal JIT — the JIT a GraalVM JDK, such as GraalVM CE or Oracle GraalVM, runs with — is not supported with StreamRune, and StreamRune refuses to start on it. A GraalVM JDK must run with `-XX:-UseJVMCICompiler`, which selects the C2 JIT; the production guide of StreamRune, section "Supported JVMs", lists the supported JVMs. The root build file above gives the flag to every JVM that runs the application or its tests: the tests (`Test`) and the applications' run tasks (`bootRun` and every other `JavaExec`; the demo's `quarkus-app` adds it to `quarkusDev` and `quarkusRun`). On a JDK 25 without the Graal JIT, such as Temurin, the flag is experimental and C2 is already the JIT; the build passes it after `-XX:+UnlockExperimentalVMOptions`, which every JDK 25 HotSpot build we ran accepts, so it sets the pair whatever JDK you have. A JVM you start yourself — `java -jar`, a run configuration of your IDE — needs `-XX:-UseJVMCICompiler` on its own command line when it runs on a GraalVM JDK. The Docker images of Chapter 13 run on Temurin and need nothing.
+> **On a GraalVM JDK, the JVM needs `-XX:-UseJVMCICompiler`.** On JDK 25 the Graal JIT — the JIT a GraalVM JDK, such as GraalVM CE or Oracle GraalVM, runs with — is not supported with StreamRune, and StreamRune refuses to start on it. A GraalVM JDK must run with `-XX:-UseJVMCICompiler`, which selects the C2 JIT; the production guide of StreamRune, section "Supported JVMs", lists the supported JVMs. The root build file above gives the flag to every JVM that runs the application or its tests: the tests (`Test`) and the applications' run tasks (`bootRun` and every other `JavaExec`; the demo's `quarkus-app` and the notifications service of Chapter 13 add it to `quarkusDev` and `quarkusRun`, which is why the root build also hands the list to the other build files as `extra["graalJitWorkaround"]`). On a JDK 25 without the Graal JIT, such as Temurin, the flag is experimental and C2 is already the JIT; the build passes it after `-XX:+UnlockExperimentalVMOptions`, which every JDK 25 HotSpot build we ran accepts, so it sets the pair whatever JDK you have. A JVM you start yourself — `java -jar`, a run configuration of your IDE — needs `-XX:-UseJVMCICompiler` on its own command line when it runs on a GraalVM JDK. The Docker images of Chapter 13 run on Temurin and need nothing.
 >
 > The `spotless` plugin enforces Google Java Format across all subprojects. `setEnforceCheck(false)` means the format check does not fail CI by default — run `./gradlew spotlessApply` to auto-format all Java files.
 
