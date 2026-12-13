@@ -109,6 +109,9 @@ services:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USERNAME: guest
       RABBITMQ_PASSWORD: guest
+    # The service's SQLite file, /data/notifications.db, outlives the container on this volume.
+    volumes:
+      - notifications-data:/data
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -138,6 +141,7 @@ services:
 
 volumes:
   pgdata:
+  notifications-data:
 ```
 
 The development server above and the `frontend` service both listen on port 3000: run one of them at a time.

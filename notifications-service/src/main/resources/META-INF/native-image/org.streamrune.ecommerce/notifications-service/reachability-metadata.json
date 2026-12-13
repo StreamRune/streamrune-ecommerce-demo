@@ -1,0 +1,6 @@
+{
+  "reflection": [
+    { "type": "org.streamrune.ecommerce.notifications.NotificationCommand" },
+    { "type": "org.streamrune.ecommerce.notifications.NotificationEvent" }
+  ]
+}

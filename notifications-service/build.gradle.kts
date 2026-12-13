@@ -1,7 +1,6 @@
 plugins {
     java
-    alias(libs.plugins.spring.dependency.management)
-    alias(libs.plugins.spring.boot)
+    alias(libs.plugins.quarkus)
 }
 
 configure<com.diffplug.gradle.spotless.SpotlessExtension> {
@@ -11,18 +10,48 @@ configure<com.diffplug.gradle.spotless.SpotlessExtension> {
     }
 }
 
-dependencies {
-    implementation("org.springframework.boot:spring-boot-starter-web")
-    implementation("org.springframework.boot:spring-boot-starter-rabbitmq")
+val sr = libs.versions.streamrune.get()
 
-    testImplementation(libs.spring.boot.starter.test)
+dependencies {
+    implementation(platform(libs.quarkus.bom))
+
+    // StreamRune on one SQLite file: the Quarkus integration (it brings the HikariCP pool this
+    // service produces as its DataSource) and the SQLite backend, which streamrune.backend=sqlite
+    // selects.
+    implementation("org.streamrune:streamrune-quarkus:$sr")
+    implementation("org.streamrune:streamrune-sqlite:$sr")
+    // The consumer: the plain RabbitMQ client, with manual acks.
+    implementation(libs.rabbitmq.client)
+
+    implementation("io.quarkus:quarkus-rest")
+    implementation("io.quarkus:quarkus-rest-jackson")
+    implementation("io.quarkus:quarkus-arc")
+
+    testImplementation("io.quarkus:quarkus-junit5")
     testImplementation(libs.testcontainers.rabbitmq)
     testImplementation(libs.testcontainers.junit)
     testImplementation(libs.awaitility)
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    testImplementation(libs.assertj.core)
 }
 
+// The SQLite driver loads a native library and the instance guard calls flock(2) through the
+// Foreign Function and Memory API: every JVM that runs the service allows native access, as the
+// Dockerfile does. The native image gets the same option (application.properties).
+val nativeAccess = "--enable-native-access=ALL-UNNAMED"
+
 tasks.named<Test>("test") {
-    useJUnitPlatform()
-    jvmArgs("--enable-preview")
+    jvmArgs(nativeAccess)
+}
+
+// quarkusDev and quarkusRun start the application in a JVM of their own, which is neither a Test
+// nor a JavaExec task: the root build's C2 flag for JDK 25 (graalJitWorkaround) goes there too.
+@Suppress("UNCHECKED_CAST")
+val graalJitWorkaround = rootProject.extra["graalJitWorkaround"] as List<String>
+
+tasks.withType<io.quarkus.gradle.tasks.QuarkusDev>().configureEach {
+    jvmArguments.addAll(graalJitWorkaround + nativeAccess)
+}
+
+tasks.withType<io.quarkus.gradle.tasks.QuarkusRun>().configureEach {
+    jvmArguments.addAll(graalJitWorkaround + nativeAccess)
 }

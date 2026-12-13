@@ -29,7 +29,7 @@ All domain logic is framework-agnostic. The three application modules (Spring Bo
 | `spring-app/` | Spring Boot 4 REST application (port 8080) |
 | `micronaut-app/` | Micronaut REST application (port 8081) |
 | `quarkus-app/` | Quarkus REST application (port 8082) |
-| `notifications-service/` | Separate Spring Boot service that consumes the integration events the outbox publishes to RabbitMQ (port 8090) |
+| `notifications-service/` | Separate Quarkus service on StreamRune's SQLite backend: it consumes the integration events the outbox publishes to RabbitMQ and records each one once, in one SQLite file (port 8090; [Notifications service](#notifications-service)) |
 | `frontend/` | Next.js frontend (port 3000) |
 
 ## Prerequisites
@@ -44,18 +44,18 @@ All domain logic is framework-agnostic. The three application modules (Spring Bo
 The fastest way to run the full stack:
 
 ```bash
-./gradlew :spring-app:bootJar :notifications-service:bootJar
+./gradlew :spring-app:bootJar :notifications-service:quarkusBuild
 docker compose up
 ```
 
-The two images copy the JARs the first command builds, so run it again before `docker compose up --build` whenever the code changes. Compose starts five services:
+The two images copy what the first command builds, the backend's JAR and the notifications service's Quarkus application (`notifications-service/build/quarkus-app/`), so run it again before `docker compose up --build` whenever the code changes. Compose starts five services:
 
 | Service | Port | What it is |
 |---------|------|------------|
 | `postgres` | 5432 | PostgreSQL 17 with an empty `streamrune_ecommerce` database |
 | `rabbitmq` | 5672, 15672 | RabbitMQ broker for the transactional outbox; management UI on 15672 (`guest`/`guest`) |
 | `backend` | 8080 | The Spring Boot application |
-| `notifications-service` | 8090 | Consumer of the integration events the backend publishes. `GET /received` shows them to an `ADMIN`; `GET /health` is open and carries no body |
+| `notifications-service` | 8090 | Consumer of the integration events the backend publishes, on the JVM, with its SQLite file on the `notifications-data` volume. `GET /received` shows them to an `ADMIN`; `GET /health` is open and carries no body |
 | `frontend` | 3000 | The Next.js frontend |
 
 Open http://localhost:3000 in your browser.
@@ -95,6 +95,11 @@ docker compose up -d postgres rabbitmq
 ./gradlew :quarkus-app:quarkusDev
 ```
 
+**Notifications service** (the broker only; its SQLite file is `notifications-service/data/notifications.db`, created at its first start):
+```bash
+./gradlew :notifications-service:quarkusRun
+```
+
 ## Tracing
 
 Each app traces through the OpenTelemetry SDK of its framework: Spring Boot's tracing modules (with Micrometer's bridge, so an HTTP request is the parent span of its command), `quarkus-opentelemetry`, and Micronaut's `micronaut-tracing-opentelemetry-http`. StreamRune's integration takes that SDK as its `StreamRuneTracing` bean and traces the command bus, the aggregate lock, the event store, the outbox, the projections, the subscriptions and the sagas; each app hands the bean to the parts it builds itself. Unless you switch the export on, the Spring and Micronaut apps make the spans and drop them, and the Quarkus app, whose SDK is off, starts none (StreamRune's tracing is then `NOOP`, and no event carries a span context).
@@ -102,7 +107,7 @@ Each app traces through the OpenTelemetry SDK of its framework: Spring Boot's tr
 The Compose profile `tracing` adds [Jaeger](https://www.jaegertracing.io/) (`jaegertracing/jaeger`, in memory) and points the backend at it:
 
 ```bash
-./gradlew :spring-app:bootJar :notifications-service:bootJar
+./gradlew :spring-app:bootJar :notifications-service:quarkusBuild
 MANAGEMENT_TRACING_EXPORT_ENABLED=true docker compose --profile tracing up -d --build
 ```
 
@@ -116,7 +121,7 @@ An app started outside Compose sends its spans to the same Jaeger (`docker compo
 | Micronaut | `OTEL_TRACES_EXPORTER=otlp ./gradlew :micronaut-app:run` | `micronaut-ecommerce` |
 | Quarkus | `QUARKUS_OTEL_SDK_DISABLED=false ./gradlew :quarkus-app:quarkusDev` | `quarkus-ecommerce` |
 
-In a Spring native image the export switch is fixed when the image is built. Stop the stack, Jaeger included, with the command below; `-v` also removes the `pgdata` volume, the demo's database:
+In a Spring native image the export switch is fixed when the image is built. Stop the stack, Jaeger included, with the command below; `-v` also removes the volumes, `pgdata`, the demo's database, and `notifications-data`, the notifications service's SQLite file:
 
 ```bash
 docker compose --profile tracing down -v
@@ -254,6 +259,39 @@ curl http://localhost:8080/api/orders -H "X-User-Id: cust-1" -H "X-User-Role: CU
 curl "http://localhost:8080/api/orders?page=0&size=50" -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN"
 ```
 
+## Notifications service
+
+`notifications-service/` is a small Quarkus application on StreamRune's SQLite backend
+(`streamrune.backend=sqlite`), the e-shop's consumer of the integration events its outbox publishes.
+It runs as one instance and keeps only its own data, so it needs no database server: its event store,
+its read model and their checkpoints, and the audit of every command it runs (`audit_log`, one row
+per delivery, a redelivered one included), live in one SQLite file (`/data/notifications.db` on the
+`notifications-data` volume in Compose). Nothing is shared with the e-shop, which runs on
+PostgreSQL; the transactional outbox and RabbitMQ connect the two.
+
+- Each integration event is one `Notification` aggregate whose id is the outbox entry id. The
+  decider records it when the stream is empty and decides nothing when it is not, so a message the
+  broker delivers twice is recorded once, before and after a restart.
+- The consumer uses the plain RabbitMQ client with manual acks: the append commits, then the
+  message is acked. A crash between the two redelivers the message, and the decider appends nothing
+  for it. A message without an entry id, or one the framework refuses for good (a body the event
+  store cannot store), is logged and rejected without requeue.
+- The `received_notification` projection writes the rows of `GET /received` and its checkpoint in
+  one transaction. The rows are kept; the endpoint shows the newest 200.
+
+Chapter 13 of the tutorial walks through it ([Step 5](docs/tutorial/13-inventory-outbox.md#step-5-the-notifications-service-quarkus-on-sqlite)).
+Measured on an Apple M1 Max (macOS, 64 GB) with the broker running, on an empty file and again on the file a first run left:
+
+| Run | Start (Quarkus' "started in") | Resident memory after start |
+|-----|-------------------------------|-----------------------------|
+| JVM, `java --enable-preview --enable-native-access=ALL-UNNAMED -jar build/quarkus-app/quarkus-run.jar` (Temurin 25.0.5, default heap) | 1.4 to 1.8 s | 190 to 230 MB |
+| Native image (GraalVM CE 25.0.1), six starts of the smoke test | 0.7 to 1.1 s | 97 to 98 MB |
+
+SQLite fits because the service is one process with its own data. With more than one instance, a
+service that must stay up when one instance fails, other processes that read the data, or writes
+that must not queue behind one write lock, it would run on PostgreSQL like the e-shop; StreamRune's
+SQLite guide (`docs/guide/sqlite.md` in the framework) lists every difference.
+
 ## Projection Naming
 
 All projections use explicit lowercase names to keep naming consistent and avoid SQL reserved-word conflicts:
@@ -264,6 +302,7 @@ All projections use explicit lowercase names to keep naming consistent and avoid
 | `OrderProjection` | `orders` | `orders_view` |
 | `CustomerProjection` | `customers` | `customers_view` |
 | `InventoryProjection` | `inventory` | `inventory_view` |
+| `ReceivedNotificationsProjection` (notifications service, SQLite) | `received_notification` | `received_notification_view`: `id` is the outbox entry id, `data` the row as JSON |
 
 ## Tutorial
 
@@ -271,7 +310,7 @@ A step-by-step tutorial (17 chapters) is in `docs/tutorial/`. It builds this app
 
 ## GraalVM Native Image
 
-All three apps support GraalVM native compilation for sub-second startup (~0.2s).
+All three apps and the notifications service support GraalVM native compilation for sub-second startup (~0.2s for the apps).
 
 **GraalVM installation.** The Spring and Micronaut builds use native-build-tools, which refuses its
 default reachability-metadata repository when the GraalVM installation has no
@@ -374,6 +413,24 @@ direct buffer above 1 MiB, and every pooled chunk when an event loop exits, thro
 binary answered the 1.5 MiB request with 500, threw `UnsupportedFeatureError: Support for
 Arena.ofShared is not active` from six event-loop threads at shutdown, and never freed those buffers.
 Your own Micronaut native build needs the option too (see the GraalVM Native Image section of StreamRune's Quickstart).
+
+The notifications service, a Quarkus application on one SQLite file:
+
+```bash
+./gradlew :notifications-service:build -Dquarkus.native.enabled=true -Dquarkus.package.jar.enabled=false
+bash scripts/notifications-native-smoke-test.sh
+```
+
+The binary is produced at `notifications-service/build/notifications-service-0.1.0-SNAPSHOT-runner`.
+The smoke test needs only RabbitMQ, with its management API on port 15672. It starts the binary on
+an empty directory, checks `GET /health`, publishes an integration event through the management API
+and requires `GET /received` to show it, starts a second binary on the same file and requires it to
+refuse the file (the instance guard's `flock(2)`, a foreign call the image must hold), restarts the
+binary on the file and requires the row to be there, and publishes the same entry id again and
+requires one row. The image allows native access as the JVM does
+(`quarkus.native.additional-build-args=--enable-native-access=ALL-UNNAMED`); the records are
+registered with `@RegisterForReflection` on `NotificationsWiring`, and the two sealed interfaces in
+`notifications-service/src/main/resources/META-INF/native-image/org.streamrune.ecommerce/notifications-service/reachability-metadata.json`.
 
 ## License
 

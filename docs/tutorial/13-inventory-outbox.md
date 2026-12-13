@@ -1,6 +1,6 @@
 # Chapter 13: Inventory Read Model & Outbox
 
-> **What you'll learn:** How the inventory's read model counts the stock of the three pools Chapter 11's inventory aggregate keeps — available, reserved, and committed — and how StreamRune's transactional outbox pattern reliably forwards a curated, PII-safe set of integration events to RabbitMQ. You will add `InventoryProjection` and wire the four outbox beans (`PostgresOutboxStore`, `EcommerceIntegrationEventMapper`, `RabbitMqConfig` publisher, and `streamrune.outbox.enabled=true`) that make end-to-end delivery real. A second Spring Boot application — the `notifications-service` — subscribes to the queue and exposes `GET /received`, for an `ADMIN`, so you can verify cross-service delivery without touching the e-shop internals.
+> **What you'll learn:** How the inventory's read model counts the stock of the three pools Chapter 11's inventory aggregate keeps — available, reserved, and committed — and how StreamRune's transactional outbox pattern reliably forwards a curated, PII-safe set of integration events to RabbitMQ. You will add `InventoryProjection` and wire the four outbox beans (`PostgresOutboxStore`, `EcommerceIntegrationEventMapper`, `RabbitMqConfig` publisher, and `streamrune.outbox.enabled=true`) that make end-to-end delivery real. A second application — the `notifications-service`, on Quarkus with StreamRune's SQLite backend — subscribes to the queue, records each integration event once in its own SQLite file and exposes `GET /received`, for an `ADMIN`, so you can verify cross-service delivery without touching the e-shop internals.
 
 ---
 
@@ -2137,9 +2137,13 @@ management:
       enabled: false
 ```
 
-### Step 5: Create the `notifications-service` Module and Wire docker-compose
+### Step 5: The `notifications-service`: Quarkus on SQLite
 
-The `notifications-service` is a separate, headless Spring Boot application. It subscribes to the `streamrune.integration` queue via `@RabbitListener` and exposes two endpoints on port 8090: `GET /received`, which returns the last 200 received integration events from memory to an `ADMIN`, and `GET /health`, an open `200` without a body. It runs independently of the e-shop — no access to the e-shop's database, no awareness of the event store. That decoupling is the whole point of the outbox pattern.
+The `notifications-service` is a separate, headless application: Quarkus, with StreamRune on its SQLite backend. It consumes the `streamrune.integration` queue with the plain RabbitMQ Java client and exposes two endpoints on port 8090: `GET /received`, which returns the newest 200 received integration events to an `ADMIN`, and `GET /health`, an open `200` without a body. It runs independently of the e-shop — no access to the e-shop's database; its own event store in its own file; nothing shared with the e-shop. That decoupling is the whole point of the outbox pattern.
+
+**Why SQLite here.** The service runs as one instance and keeps only its own data: the events it received and the list it shows. Everything StreamRune stores for it — the event log, the read model and their checkpoints, and the audit of every command it runs (`audit_log`, one row per delivery, a redelivered one included) — lives in one SQLite file next to the service, with no database server to run. The e-shop is the opposite case, and it runs on PostgreSQL: it runs as more than one instance (Chapter 17), it must stay up when one of them fails, and its writes must not queue behind one write lock. A notifications service that needed any of that — a second instance (StreamRune refuses a second process on a SQLite file), other processes that read its data, or a lot more of it — would move to PostgreSQL; its code would not change, only `streamrune.backend` and the `DataSource`.
+
+This tutorial builds the e-shop on Spring Boot; the notifications service is its one Quarkus module. Copy the `notifications-service/` directory of the demo's repository into your project (its `build.gradle.kts`, `Dockerfile`, `src/main` and `src/test`), and register it as below. The rest of this step walks through what it holds. Its build file takes from your version catalog the `quarkus` plugin and the `quarkus-bom`, `rabbitmq-client`, `testcontainers-rabbitmq`, `testcontainers-junit`, `awaitility` and `assertj-core` entries, which the complete catalog of Chapter 1 has, and from your root build file the `graalJitWorkaround` list that Chapter 1's root build hands on.
 
 **5a. Register the module in `settings.gradle.kts`.** Add it to the `include(...)` call alongside the other modules:
 
@@ -2154,254 +2158,137 @@ include(
 )
 ```
 
-**5b. Create `notifications-service/build.gradle.kts`:**
+The module's build applies the Quarkus plugin and takes StreamRune's Quarkus integration and its SQLite backend, besides the RabbitMQ client and Quarkus REST:
 
 ```kotlin
-plugins {
-    java
-    alias(libs.plugins.spring.dependency.management)
-    alias(libs.plugins.spring.boot)
-}
-
-dependencies {
-    implementation("org.springframework.boot:spring-boot-starter-web")
-    implementation("org.springframework.boot:spring-boot-starter-rabbitmq")
-
-    testImplementation(libs.spring.boot.starter.test)
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
-}
-
-tasks.named<Test>("test") {
-    useJUnitPlatform()
-    jvmArgs("--enable-preview")
-}
+    implementation("org.streamrune:streamrune-quarkus:$sr")
+    implementation("org.streamrune:streamrune-sqlite:$sr")
+    // The consumer: the plain RabbitMQ client, with manual acks.
+    implementation(libs.rabbitmq.client)
 ```
 
-**5c. Create the four Java source files** under `notifications-service/src/main/java/org/streamrune/ecommerce/notifications/`:
-
-`NotificationsApplication.java`:
+**5b. One notification per outbox entry.** The aggregate is `Notification`, and its id is the outbox entry id: one received integration event is one stream, `notification:<entry id>`. The consumer sends one command, `RecordNotification(entryId, type, body, receivedAt)`, and the decider answers it with `NotificationRecorded(type, body, receivedAt)` when the stream is empty, and with nothing when it is not:
 
 ```java
-package org.streamrune.ecommerce.notifications;
-
-import org.springframework.boot.SpringApplication;
-import org.springframework.boot.autoconfigure.SpringBootApplication;
-
-@SpringBootApplication
-public class NotificationsApplication {
-
-  public static void main(String[] args) {
-    SpringApplication.run(NotificationsApplication.class, args);
+  public List<NotificationEvent> decide(NotificationCommand command, NotificationState state) {
+    return switch (command) {
+      case RecordNotification c when state.recorded() -> List.of();
+      case RecordNotification c ->
+          List.of(new NotificationRecorded(c.type(), c.body(), c.receivedAt()));
+    };
   }
-}
 ```
 
-`RabbitConfig.java` — declares the same exchange/queue/binding as the e-shop so the consumer connects to the right topology:
+Deduplication is the decider's decision. An empty decision appends nothing, and the command bus answers it as a success. The stream lives in the service's SQLite file, so a message the broker delivers again after the service restarted is recorded once as well. The command inbox of Chapter 11 is not needed for it: the inbox deduplicates a command by its idempotency key, and here the aggregate's own id is the key. The event names go into the event type registry as in the e-shop, and the command bus refuses to start without it:
 
 ```java
-package org.streamrune.ecommerce.notifications;
-
-import org.springframework.amqp.core.Binding;
-import org.springframework.amqp.core.BindingBuilder;
-import org.springframework.amqp.core.Queue;
-import org.springframework.amqp.core.TopicExchange;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-
-@Configuration
-public class RabbitConfig {
-
-  @Bean
-  public TopicExchange integrationExchange() {
-    return new TopicExchange("streamrune.events", true, false);
+  static EventTypeRegistry eventTypes() {
+    return SimpleEventTypeRegistry.builder()
+        .registerSealed(NotificationEvent.class)
+        .registerState("NotificationState", NotificationState.class)
+        .build();
   }
-
-  @Bean
-  public Queue integrationQueue(
-      @Value("${app.integration.queue:streamrune.integration}") String queueName) {
-    return new Queue(queueName, true);
-  }
-
-  @Bean
-  public Binding integrationBinding(Queue integrationQueue, TopicExchange integrationExchange) {
-    return BindingBuilder.bind(integrationQueue).to(integrationExchange).with("integration.#");
-  }
-}
 ```
 
-`IntegrationEventListener.java` — listens to the queue, deduplicates by `entryId`, and keeps the last 200 messages:
+**5c. The consumer: ack after commit.** `IntegrationEventConsumer` opens its own connection when the application starts, declares the same exchange, queue and binding as the e-shop's publisher (Step 4), and consumes with manual acks and a prefetch of ten. The entry id is the AMQP `messageId`, or the `X-Outbox-Entry-Id` header when there is none; the e-shop sets both. For each delivery the append commits first, and the ack follows:
 
 ```java
-package org.streamrune.ecommerce.notifications;
-
-import java.time.Instant;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Deque;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.amqp.core.Message;
-import org.springframework.amqp.rabbit.annotation.RabbitListener;
-import org.springframework.stereotype.Component;
-
-@Component
-public class IntegrationEventListener {
-
-  private static final Logger LOG = LoggerFactory.getLogger(IntegrationEventListener.class);
-  private static final int CAP = 200;
-
-  public record Received(String type, String body, String entryId, Instant receivedAt) {}
-
-  private final Deque<Received> received = new ArrayDeque<>();
-  private final Set<String> seenEntryIds = new HashSet<>();
-
-  @RabbitListener(queues = "${app.integration.queue:streamrune.integration}")
-  public void onMessage(Message msg) {
-    var props = msg.getMessageProperties();
-
-    // Publisher sets AMQP standard `type` property for the payload type.
-    String type = props.getType();
-    if (type == null || type.isBlank()) {
-      type = "unknown";
-    }
-
-    // Publisher sets AMQP standard `messageId` property to entry.id().value()
-    // and also mirrors it in header X-Outbox-Entry-Id. Prefer messageId.
-    String entryId = props.getMessageId();
-    if (entryId == null || entryId.isBlank()) {
-      Object headerVal = props.getHeaders().get("X-Outbox-Entry-Id");
-      entryId = headerVal != null ? headerVal.toString() : "unknown";
-    }
-
-    String body = new String(msg.getBody(), java.nio.charset.StandardCharsets.UTF_8);
-
-    synchronized (this) {
-      if (seenEntryIds.contains(entryId)) {
-        LOG.debug("Duplicate integration event suppressed entryId={}", entryId);
+      CommandBus.CommandResult result;
+      try {
+        result = commandBus.execute(command);
+      } catch (RuntimeException e) {
+        if (CommandFailureClassification.isPermanentRejection(e)) {
+          // Refused for good: every redelivery is refused the same way.
+          LOG.error(
+              "Rejected entry {} of type {}: {}: {}",
+              entryId,
+              loggedType,
+              e.getClass().getSimpleName(),
+              e.getMessage());
+          channel.basicReject(tag, /* requeue= */ false);
+          return;
+        }
+        LOG.warn("Recording entry {} failed; the broker delivers it again", entryId, e);
+        pause();
+        channel.basicNack(tag, /* multiple= */ false, /* requeue= */ true);
         return;
       }
-      seenEntryIds.add(entryId);
-      received.addFirst(new Received(type, body, entryId, Instant.now()));
-      while (received.size() > CAP) {
-        Received oldest = received.removeLast();
-        seenEntryIds.remove(oldest.entryId());
-      }
-    }
-
-    LOG.info("Received integration event type={} entryId={} body={}", type, entryId, body);
-  }
-
-  public synchronized List<Received> recent() {
-    return Collections.unmodifiableList(new ArrayList<>(received));
-  }
-}
+      channel.basicAck(tag, /* multiple= */ false);
 ```
 
-`ReceivedController.java`:
+`CommandBus.execute` returns once the append has committed. A failed append is answered with a `basicNack` that requeues the message (a refusal for good is the exception, below), after a pause of a second, so a store that fails does not spin the broker. Walk through where the service can die, and every case ends in one notification:
+
+- **Before the append commits.** The message is unacked, and the broker delivers it again — after a restart, to the next connection. The append runs then.
+- **After the commit, before the ack.** The message is unacked again and delivered again. The decider finds the stream and decides nothing; the consumer acks. `AckAfterCommitIT` reproduces this: its consumer's connection dies right after the bus returns, and the second delivery appends nothing.
+- **After the ack, before the projection has the row.** The event is in the file; the projection resumes from its checkpoint when the service starts, and the row appears.
+- **After the projection wrote the row, before its checkpoint.** They commit together (5d), so the crash leaves neither, and the projection writes the row again from the checkpoint it had.
+
+A message with no entry id at all is logged at `ERROR` and rejected without requeue. The service does not make an id up: one invented id would merge unrelated messages into one notification. A message the framework refuses for good is answered the same way: a body the event store cannot store — a string holding U+0000, which StreamRune refuses as PostgreSQL does — is refused on every delivery, so a requeue would only deliver it again, once a second, for ever. The consumer asks the framework's own classification (`CommandFailureClassification.isPermanentRejection`) which failures those are; every other failure, a busy or unreachable store, is requeued.
+
+A second delivery of an entry the service holds logs `Entry … is recorded already; acked again` instead of the first delivery's `Received integration event`, so the deduplication shows in the log. The client's automatic recovery restores a lost connection with its channel and consumer; it does not restore a consumer the broker cancels — when someone deletes the queue, say — so the service then connects again itself, which declares the queue and consumes it. The consumer is plain client code rather than an annotation such as reactive messaging's `@Incoming`, so the order of the commit and the ack is in the code above, where you can read it.
+
+**5d. The read model and the endpoints.** The `received_notification` projection writes one row per entry id through the SQLite read-model store:
 
 ```java
-package org.streamrune.ecommerce.notifications;
-
-import java.util.List;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
-
-/**
- * The service's two HTTP endpoints: what it received, for an operator, and whether it runs, for a
- * probe.
- *
- * <p><b>{@code GET /received} is ADMIN only.</b> It returns the body of every integration event the
- * service holds, and a body names an order, a payment or a product and can carry the reason a
- * customer typed when cancelling. The rule is the e-shop's definition of an {@code ADMIN}: the
- * {@code ADMIN} role together with an identity. Everyone else gets {@code 403}, a caller without
- * {@code X-User-Id} first of all.
- *
- * <p><b>DEMO SHORTCUT, the gateway stand-in the tutorial's chapter 9 describes.</b> The identity
- * and the role are whatever the client sent in {@code X-User-Id} and {@code X-User-Role}. The
- * service shares no code with the e-shop, so it reads the two headers itself. A real deployment
- * authenticates the caller and derives the role from that identity.
- *
- * <p><b>{@code GET /health} is open and carries no body.</b> A {@code 200} says the service runs; a
- * probe needs no headers and learns nothing else.
- */
-@RestController
-public class ReceivedController {
-
-  private static final String ADMIN = "ADMIN";
-
-  private final IntegrationEventListener listener;
-
-  public ReceivedController(IntegrationEventListener listener) {
-    this.listener = listener;
-  }
-
-  @GetMapping("/received")
-  public List<IntegrationEventListener.Received> received(
-      @RequestHeader(value = "X-User-Id", required = false) String userId,
-      @RequestHeader(value = "X-User-Role", required = false) String role) {
-    if (!isAdmin(userId, role)) {
-      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Required role: ADMIN");
-    }
-    return listener.recent();
-  }
-
-  @GetMapping("/health")
-  public ResponseEntity<Void> health() {
-    return ResponseEntity.ok().build();
-  }
-
-  /** An {@code ADMIN} is the role, spelled exactly, together with an identity. */
-  private static boolean isAdmin(String userId, String role) {
-    return userId != null && !userId.isBlank() && ADMIN.equals(role);
-  }
-}
+@ProjectionConfig(
+    name = ReceivedNotificationsProjection.NAME,
+    deliveryMode = ProjectionDeliveryMode.TRANSACTIONAL_LOCAL)
 ```
+
+```java
+  public void process(List<EventEnvelope> events) {
+    for (EventEnvelope envelope : events) {
+      if (envelope.event() instanceof NotificationRecorded e) {
+        String entryId = envelope.aggregateId().value();
+        save(entryId, new ReceivedNotification(e.type(), e.body(), entryId, e.receivedAt()));
+      }
+    }
+  }
+```
+
+`TRANSACTIONAL_LOCAL`, the delivery mode of Chapter 5: the row and the projection's checkpoint commit in one transaction of the SQLite file. `GET /received` reads the newest 200 rows, sorted by `receivedAt`; the rows are kept, so the file holds every notification the service received.
 
 `GET /received` answers an `ADMIN` only. A body it shows names an order, a payment or a product, and an `OrderCancelled` body carries the reason the customer gave, so the endpoint follows Chapter 9's definition: the `ADMIN` role together with an identity, `403` for everyone else. The service shares no code with the e-shop and reads the two headers itself; like every header check of the demo it is the gateway stand-in, not authentication. `GET /health` is the open endpoint: a `200` without a body, which is all a probe needs and all a caller without headers learns from this service.
 
-**5d. Create `notifications-service/src/main/resources/application.yml`:**
+**5e. The SQLite file.** `application.properties` selects the backend and names the file:
 
-```yaml
-spring:
-  application:
-    name: notifications-service
-  rabbitmq:
-    host: ${RABBITMQ_HOST:localhost}
-    port: ${RABBITMQ_PORT:5672}
-    username: ${RABBITMQ_USERNAME:guest}
-    password: ${RABBITMQ_PASSWORD:guest}
-
-server:
-  port: 8090
-
-app:
-  integration:
-    queue: streamrune.integration
+```properties
+streamrune.backend=sqlite
+app.sqlite.path=${APP_SQLITE_PATH:data/notifications.db}
 ```
 
-**5e. Create `notifications-service/Dockerfile`.** The Dockerfile copies a pre-built JAR, so build the JAR locally before running `docker compose build`:
+The `DataSource` is a HikariCP pool the service produces itself (`NotificationsWiring`), with no `quarkus.datasource`. It names the SQLite driver, so HikariCP creates the driver itself: a Quarkus native image is built without the service loader through which `DriverManager` would find it. Its URL carries the settings StreamRune reads back from a connection at startup, and refuses to start without:
+
+```java
+    config.setDriverClassName("org.sqlite.JDBC");
+    config.setJdbcUrl(
+        "jdbc:sqlite:file:"
+            + absolute
+            + "?journal_mode=WAL&synchronous=FULL&foreign_keys=true&busy_timeout=5000"
+            + "&transaction_mode=IMMEDIATE&secure_delete=true");
+    config.setMaximumPoolSize(4);
+```
+
+The write-ahead log lets reads run beside the one writer, `synchronous=FULL` syncs every commit, a writer waits up to 5 seconds for the write lock, a write transaction takes that lock when it begins, and `secure_delete` overwrites what is deleted. StreamRune holds one connection of the pool for its writes; the reads take the others. It also takes an instance guard, a lock on `notifications.db.lock` next to the file, so a second process on the file fails its start. The SQLite driver loads a native library and the guard calls `flock(2)` through Java's Foreign Function and Memory API, so the JVM runs with `--enable-native-access=ALL-UNNAMED`: the Dockerfile below passes it, and so do the module's tests and its `quarkusDev` and `quarkusRun` tasks.
+
+**5f. The Dockerfile, `notifications-service/Dockerfile`.** You copied it with the module. It copies the Quarkus application that `quarkusBuild` builds, so build that locally before running `docker compose build`:
 
 ```dockerfile
-# Pre-built JAR approach: run ./gradlew :notifications-service:bootJar locally first,
-# then docker compose build copies the result. This avoids needing the
-# StreamRune framework source inside the Docker build context.
+# Pre-built application: run ./gradlew :notifications-service:quarkusBuild locally first, then
+# docker compose build copies the result. This avoids needing the StreamRune framework source
+# inside the Docker build context.
 FROM eclipse-temurin:25-jre
 WORKDIR /app
-COPY notifications-service/build/libs/notifications-service-0.1.0-SNAPSHOT.jar app.jar
+COPY notifications-service/build/quarkus-app/ ./
+# The SQLite file lives on the notifications-data volume, mounted here.
+ENV APP_SQLITE_PATH=/data/notifications.db
 EXPOSE 8090
-ENTRYPOINT ["java", "--enable-preview", "-jar", "app.jar"]
+ENTRYPOINT ["java", "--enable-preview", "--enable-native-access=ALL-UNNAMED", "-jar", "quarkus-run.jar"]
 ```
 
-**5f. Add the broker, the backend and the notifications service to the Compose file.** The backend runs from the JAR that `bootJar` builds, in a container of its own.
+Compose runs the service on the JVM. The same code builds into a native image (the README's "GraalVM Native Image" section), which starts in about a second; that build takes minutes, too long for every `docker compose build`.
+
+**5g. Add the broker, the backend and the notifications service to the Compose file.** The backend runs from the JAR that `bootJar` builds, in a container of its own.
 
 Create `Dockerfile.backend` in the project root:
 
@@ -2484,30 +2371,34 @@ services:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USERNAME: guest
       RABBITMQ_PASSWORD: guest
+    # The service's SQLite file, /data/notifications.db, outlives the container on this volume.
+    volumes:
+      - notifications-data:/data
     depends_on:
       rabbitmq:
         condition: service_healthy
 
 volumes:
   pgdata:
+  notifications-data:
 ```
 
 Port 5672 is the AMQP port; 15672 exposes the management UI at `http://localhost:15672` (guest/guest). The health check is `check_port_connectivity` rather than `ping`: `ping` succeeds as soon as the broker's Erlang node runs, several seconds before port 5672 accepts connections, and the services that wait for `service_healthy` connect the moment the check passes. The `backend` service reaches the database and the broker by their service names: `SPRING_DATASOURCE_URL` points at `postgres`, and `RABBITMQ_HOST` at `rabbitmq` — without it the backend's outbox publisher looks for the broker on `localhost` inside its own container and never connects: the backend serves, and its entries wait `PENDING`. The `APP_SAGA_*` variables set the saga's deadline and the timeout runner's poll interval of Chapter 11, here to their defaults. The backend starts without the broker (Step 4); waiting for it only lets the first integration events go out at once instead of on the relay's backoff.
 
-The images copy the two JARs that `bootJar` builds, the backend's and the notifications service's, so Step 6 builds them before it starts the stack.
+The backend's image copies the JAR that `bootJar` builds, and the notifications service's image the Quarkus application that `quarkusBuild` builds (`notifications-service/build/quarkus-app/`), so Step 6 builds both before it starts the stack. The notifications service keeps its SQLite file on the `notifications-data` volume: what it recorded survives `docker compose up --build`, and `docker compose down -v` deletes it with the database.
 
-Your project needs no `.dockerignore` for these `COPY` lines. The demo's repository has one that keeps every `build/` directory out of the Docker build context except the two the Dockerfiles copy from, `spring-app/build/libs` and `notifications-service/build/libs`; if you add one, re-include both (`!spring-app/build/libs`, `!notifications-service/build/libs`), or the `COPY` of a JAR fails with *file not found*.
+Your project needs no `.dockerignore` for these `COPY` lines. The demo's repository has one that keeps every `build/` directory out of the Docker build context except the two the Dockerfiles copy from, `spring-app/build/libs` and `notifications-service/build/quarkus-app`; if you add one, re-include both (`!spring-app/build/libs`, `!notifications-service/build/quarkus-app`), or a `COPY` fails with *file not found*.
 
-The `notifications-service` deduplicates messages by `entryId` (the AMQP `messageId` property, set by `RabbitMqOutboxPublisher` to `entry.id().value()`). If the broker delivers a message twice — because the poller restarted after publishing but before marking it `DELIVERED` — the service discards the duplicate silently.
+The `notifications-service` deduplicates messages by `entryId` (the AMQP `messageId` property, set by `RabbitMqOutboxPublisher` to `entry.id().value()`). If the broker delivers a message twice — because the poller restarted after publishing but before marking it `DELIVERED` — the decider appends nothing for the second delivery (5b), and the service acks it.
 
 The entry id tells a delivery apart from another delivery of the same entry, not one fact from another fact. One order can publish `OrderCancelled` twice, as two entries: a customer who cancels while the saga still fulfills the order stores one, and the saga's own compensation stores the second ten to twenty seconds later (Chapter 11); a cancellation sent again stores one more each time, since the order decider appends `OrderCancelled` for a cancelled order too, so that every cancellation runs the undo. A consumer that acts on a cancellation — a refund at a payment provider, an e-mail to the customer — keys its effect by the order id, or it acts twice. The notifications service only records what arrives.
 
 ### Step 6: Verify End-to-End Delivery
 
-Start the full stack. Stop the `./gradlew :spring-app:bootRun` of the earlier chapters first: the backend container takes port 8080. Build both JARs (the Dockerfiles copy pre-built jars — see Step 5e), then start everything in the background:
+Start the full stack. Stop the `./gradlew :spring-app:bootRun` of the earlier chapters first: the backend container takes port 8080. Build the backend's JAR and the notifications service's application (the Dockerfiles copy what is built — see Step 5f), then start everything in the background:
 
 ```bash
-./gradlew :spring-app:bootJar :notifications-service:bootJar
+./gradlew :spring-app:bootJar :notifications-service:quarkusBuild
 docker compose up -d --build
 ```
 
@@ -2534,13 +2425,15 @@ curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/ap
 
 The answer is the inventory read model's row for `p-1`: `{"productId":"p-1","productName":"...","available":...,"reserved":...,"committed":...}`. The order's unit is `reserved` — held for an order that has not shipped — and it becomes `committed` when an `ADMIN` ships the order. `GET /api/products/p-1` shows the `availability` that count gives, without the count (Step 1b). The inventory answers `403` to a caller who is not an `ADMIN`; the catalogue is open.
 
-**6b. Check the notifications service.** Within a couple of seconds the poller claims the outbox entry and publishes it to RabbitMQ. The `notifications-service` receives it and stores it in memory:
+**6b. Check the notifications service.** Within a couple of seconds the poller claims the outbox entry and publishes it to RabbitMQ. The `notifications-service` receives it and records it in its SQLite file:
 
 ```bash
 curl -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8090/received
 ```
 
 You should see a JSON array containing an entry whose `type` is `"OrderConfirmed"` and whose `body` contains the `orderId`. The response is newest-first. Without the two headers the answer is `403`: the bodies name orders, and the service shows them to an `ADMIN` only. `curl -i http://localhost:8090/health` answers `200` with an empty body to anyone.
+
+Restart the service with `docker compose restart notifications-service` and ask again: the list is the same, read from its SQLite file, and a redelivery of an entry it holds would still be recorded once.
 
 **6c. Confirm customer events are NOT forwarded.** Register a new customer and verify no notification arrives:
 
@@ -2612,11 +2505,11 @@ Nothing else releases a blocked stream: `OutboxStore.delete` refuses a `FAILED` 
 
 **`LazyRabbitMqOutboxPublisher`** opens that connection and builds the `RabbitMqOutboxPublisher` on the first publish, so the application starts and serves commands while the broker is down. Until the broker answers, every publish fails as a transport failure: the entries stay `PENDING` with the error in `lastError`, no attempt is counted, the relay retries on a backoff capped at 60 s, and the outbox drains once the broker is back. `streamrune.outbox.pending`, the relay's `WARN` line and the `outbox_events` table show the backlog; health stays `UP`.
 
-**notifications-service** is a separate Spring Boot application. It has no access to the e-shop's database — it only sees what arrives on the `streamrune.integration` queue. This is the key decoupling: the e-shop publishes integration events; downstream consumers are fully independent services. The notifications service deduplicates by `entryId` to handle at-least-once delivery.
+**notifications-service** is a separate Quarkus application on StreamRune's SQLite backend. It has no access to the e-shop's database — it only sees what arrives on the `streamrune.integration` queue, and keeps its own event store and read model in its own file. This is the key decoupling: the e-shop publishes integration events; downstream consumers are fully independent services. SQLite fits a service that runs as one instance and keeps only its own data; PostgreSQL fits the e-shop, which runs several. The notifications service deduplicates by `entryId` to handle at-least-once delivery.
 
 **Transactional outbox pattern** trades direct publish for durability. The invariant: if an event was committed, its outbox entry exists, and the poller eventually delivers it — unless an operator deliberately skips it, an audited decision that is not a delivery. This is the correct foundation for integrating with any system you do not own.
 
-**At-least-once delivery** is a consequence. Consumers must handle duplicates — the `notifications-service` does so by tracking seen `entryId` values.
+**At-least-once delivery** is a consequence. Consumers must handle duplicates — the `notifications-service` does so with one aggregate per `entryId`, whose decider records a delivery only when its stream is empty, and an ack that follows the commit.
 
 ---
 

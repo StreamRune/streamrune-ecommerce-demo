@@ -11,6 +11,7 @@ on:
       - 'spring-app/**'
       - 'quarkus-app/**'
       - 'micronaut-app/**'
+      - 'notifications-service/**'
       - 'gradle/**'
       - 'build.gradle.kts'
       - 'settings.gradle.kts'
@@ -26,6 +27,7 @@ on:
       - 'spring-app/**'
       - 'quarkus-app/**'
       - 'micronaut-app/**'
+      - 'notifications-service/**'
       - 'gradle/**'
       - 'build.gradle.kts'
       - 'settings.gradle.kts'
@@ -42,7 +44,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        framework: [spring, quarkus, micronaut]
+        # notifications: the notifications service, a Quarkus application on one SQLite file; it
+        # needs only the broker, and leaves the postgres service unused.
+        framework: [spring, quarkus, micronaut, notifications]
     runs-on: ubuntu-latest
     name: ${{ matrix.framework }}
     timeout-minutes: 30
@@ -67,9 +71,11 @@ jobs:
         # which the smoke script's output check covers. No health-cmd: a root-run
         # rabbitmq-diagnostics racing the broker's first start can write an Erlang cookie the
         # broker cannot read; the smoke script waits for the broker's own startup log line instead.
+        # The notifications smoke test publishes through the management HTTP API (15672).
         image: rabbitmq:4-management-alpine
         ports:
           - 5672:5672
+          - 15672:15672
 
     steps:
       - uses: actions/checkout@v7
@@ -99,7 +105,7 @@ jobs:
       # against the SHA-256 of that release's archive. The first line stops the job when the
       # plugin's version changes, so that the two move together.
       - name: Reachability-metadata repository without its schema (Spring, Micronaut)
-        if: matrix.framework != 'quarkus'
+        if: matrix.framework == 'spring' || matrix.framework == 'micronaut'
         working-directory: streamrune-ecommerce-demo
         env:
           METADATA_VERSION: '1.0.23'
@@ -141,6 +147,15 @@ jobs:
           ./gradlew :micronaut-app:nativeCompile \
             -x test -x spotlessCheck --no-daemon
 
+      - name: Build native image (notifications service)
+        if: matrix.framework == 'notifications'
+        working-directory: streamrune-ecommerce-demo
+        run: |
+          ./gradlew :notifications-service:build \
+            -Dquarkus.native.enabled=true \
+            -Dquarkus.package.jar.enabled=false \
+            -x test -x spotlessCheck --no-daemon
+
       # The same script developers run locally, against the job's service containers and the
       # binary built above. The database is empty: the binary creates the schema itself at startup
       # from the migration scripts the framework registers as native-image resources, and the
@@ -180,3 +195,16 @@ jobs:
           SMOKE_PG_CONTAINER: ${{ job.services.postgres.id }}
           SMOKE_RABBIT_CONTAINER: ${{ job.services.rabbitmq.id }}
         run: bash scripts/native-image-smoke-test.sh micronaut
+
+      # A native image of a whole SQLite application: the binary starts on an empty file, answers
+      # its health check, records an integration event published through the broker's management
+      # API, refuses a second binary on the same file (the instance guard), keeps the event across a
+      # restart on the same file and records the same entry id once. It fails on an
+      # UnsupportedFeatureError or an ERROR line in the binary's output.
+      - name: Smoke test (notifications service)
+        if: matrix.framework == 'notifications'
+        working-directory: streamrune-ecommerce-demo
+        env:
+          SMOKE_SKIP_BUILD: '1'
+          SMOKE_RABBIT_CONTAINER: ${{ job.services.rabbitmq.id }}
+        run: bash scripts/notifications-native-smoke-test.sh

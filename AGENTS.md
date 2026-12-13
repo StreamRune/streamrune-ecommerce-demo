@@ -19,7 +19,7 @@ framework, and each application adds only the HTTP transport and the wiring.
 | `spring-app/` | The Spring Boot application, port 8080 | yes (the docs tests, `docsTest`, do not) |
 | `micronaut-app/` | The Micronaut application, port 8081 | yes |
 | `quarkus-app/` | The Quarkus application, port 8082 | yes |
-| `notifications-service/` | A Spring Boot service that consumes the integration events the outbox publishes to RabbitMQ, port 8090 | yes |
+| `notifications-service/` | A Quarkus service on StreamRune's SQLite backend that consumes the integration events the outbox publishes to RabbitMQ and records each one once in one SQLite file, port 8090 | yes |
 | `frontend/` | The Next.js frontend, port 3000, and its Playwright suite | — |
 
 Where each topic is written down:
@@ -54,7 +54,7 @@ runs its tests, with `--enable-preview`.
 | `./gradlew :spring-app:docsTest` | The tutorial tests, the catalog test and the public-text ratchet (section 5), without Docker; `--tests "*TutorialLedgerTest"` narrows it to one | about 15 seconds |
 | `./gradlew :spring-app:test --tests "*TutorialChaptersStartIT"` | The tutorial test that starts every chapter's project. Needs Docker. | about 2 minutes |
 | `docker compose up -d postgres rabbitmq`, then `./gradlew :spring-app:bootRun` | One application against local PostgreSQL and RabbitMQ (`:micronaut-app:run`, `:quarkus-app:quarkusDev`) | |
-| `./gradlew :spring-app:bootJar :notifications-service:bootJar`, then `docker compose up` | The full stack of the README's Quick Start | |
+| `./gradlew :spring-app:bootJar :notifications-service:quarkusBuild`, then `docker compose up` | The full stack of the README's Quick Start | |
 | the same, then `docker compose --profile two-backends up -d --build` | Adds `backend-2`, a second Spring backend on the same database (port 8091), for the two-backend runs of the README and Chapter 17 | |
 | `scripts/native-image-smoke-test.sh spring` (or `quarkus`, `micronaut`, `all`) | Builds an application as a native image and probes it on an empty database: health, the schema, a command and its read model, a dead-letter replay, a saga, the customer's order list, an order the inventory cannot fill, shutdown. Needs Docker and a GraalVM JDK 25 on `PATH`. | |
 
@@ -162,6 +162,9 @@ In `frontend/`, after `npm ci`:
   listings of `docker-compose.yml`, `Dockerfile.backend` and `notifications-service/Dockerfile`
   against the repository's files (an earlier Compose listing is the file with the later chapters'
   services left out; every Compose or Dockerfile block is one of them);
+  `TutorialNotificationsServiceTest` checks that every code block of chapter 13's step on the
+  notifications service, a Quarkus module the reader copies, is a part of the module's sources,
+  and that chapter 1's root build sets every root property the module's build file reads;
   `TutorialCatalogListingTest` checks chapter 1's excerpt of `gradle/libs.versions.toml` against
   the catalog, and `VersionCatalogAliasesTest` that every alias and version of the catalog is used
   by a build file of the demo or a build listing of the tutorial, a `kotlin` or `kts` block (the
@@ -217,7 +220,8 @@ In `frontend/`, after `npm ci`:
   normal-scoped or intercepted `BaseProjection` subclass also needs
   `quarkus.arc.transform-unproxyable-classes=true` (the Quarkus default), because
   `BaseProjection.process(List, ProjectionRepository)` is final.
-- **The Compose images copy the JARs** that `bootJar` builds: run it again before
+- **The Compose images copy what the build made**: the backend's JAR (`bootJar`) and the
+  notifications service's Quarkus application (`quarkusBuild`). Run both again before
   `docker compose up --build` whenever the code changes.
 - **Native images.** GraalVM CE 25.0.1 lacks the reachability-metadata schema that native-build-tools
   expects for the Spring and Micronaut builds; the README's "GraalVM Native Image" section shows the

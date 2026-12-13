@@ -233,6 +233,9 @@ services:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USERNAME: guest
       RABBITMQ_PASSWORD: guest
+    # The service's SQLite file, /data/notifications.db, outlives the container on this volume.
+    volumes:
+      - notifications-data:/data
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -251,6 +254,7 @@ services:
 
 volumes:
   pgdata:
+  notifications-data:
 ```
 
 `jaegertracing/jaeger` runs Jaeger in one process, with the traces in memory: the UI on port 16686, and OTLP over gRPC on 4317 and over HTTP on 4318. Start it, and the application with its export on (stop the application first if it runs):
@@ -260,7 +264,7 @@ docker compose --profile tracing up -d jaeger
 MANAGEMENT_TRACING_EXPORT_ENABLED=true ./gradlew :spring-app:bootRun
 ```
 
-The application sends its spans to port 4318 of `localhost`, the endpoint of `application.yml`. The whole stack in Compose does the same with `MANAGEMENT_TRACING_EXPORT_ENABLED=true docker compose --profile tracing up -d --build`, after `./gradlew :spring-app:bootJar :notifications-service:bootJar`; there the backend sends to `http://jaeger:4318/v1/traces`. Place an order:
+The application sends its spans to port 4318 of `localhost`, the endpoint of `application.yml`. The whole stack in Compose does the same with `MANAGEMENT_TRACING_EXPORT_ENABLED=true docker compose --profile tracing up -d --build`, after `./gradlew :spring-app:bootJar :notifications-service:quarkusBuild`; there the backend sends to `http://jaeger:4318/v1/traces`. Place an order:
 
 ```bash
 curl -s -X POST http://localhost:8080/api/orders \

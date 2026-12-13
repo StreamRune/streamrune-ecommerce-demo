@@ -44,7 +44,8 @@ import org.junit.jupiter.api.io.TempDir;
  * the application's code and not a test's fixture (an aggregate type, a product the seed data
  * creates), a {@code controller} endpoint is mapped by the controllers the reader has at the end of
  * its chapter and not before, and every other entry (an id named on purpose, a framework endpoint,
- * a port, a header) is used in its chapter.
+ * an endpoint of the notifications service, which chapter 13 copies from the repository, a port, a
+ * header) is used in its chapter.
  */
 class TutorialLedgerTest {
 
@@ -98,8 +99,8 @@ class TutorialLedgerTest {
           controller("POST /api/inventory/{id}/adjust", 11),
           controller("GET /api/inventory/{id}", 13),
           controller("GET /api/inventory", 13),
-          controller("GET /received", 13),
-          controller("GET /health", 13),
+          copied("GET /received", 13),
+          copied("GET /health", 13),
           controller("GET /api/admin/outbox", 14),
           controller("GET /api/admin/outbox/failed", 14),
           controller("POST /api/admin/outbox/failed/{id}/skip", 14),
@@ -250,7 +251,7 @@ class TutorialLedgerTest {
                             .containsKey(normalized(entry.key())));
             case PORT ->
                 chapter.requests().stream().anyMatch(r -> ("port " + r.port()).equals(entry.key()));
-            case NAMED, FRAMEWORK, HEADER ->
+            case NAMED, FRAMEWORK, COPIED, HEADER ->
                 chapter.requests().stream().anyMatch(r -> uses(r, ledger).contains(entry.key()));
           };
       if (!introduced) {
@@ -274,7 +275,8 @@ class TutorialLedgerTest {
     }
     Optional<Entry> endpoint =
         ledger.values().stream()
-            .filter(e -> e.how() == How.CONTROLLER || e.how() == How.FRAMEWORK)
+            .filter(
+                e -> e.how() == How.CONTROLLER || e.how() == How.FRAMEWORK || e.how() == How.COPIED)
             .filter(e -> matches(e.key(), request.method(), request.path()))
             .max(
                 Comparator.comparingLong(
@@ -446,6 +448,7 @@ class TutorialLedgerTest {
     NAMED,
     CONTROLLER,
     FRAMEWORK,
+    COPIED,
     PORT,
     HEADER
   }
@@ -476,6 +479,15 @@ class TutorialLedgerTest {
 
   private static Entry framework(String endpoint, int chapter, String why) {
     return new Entry(endpoint, chapter, How.FRAMEWORK, why);
+  }
+
+  private static Entry copied(String endpoint, int chapter) {
+    return new Entry(
+        endpoint,
+        chapter,
+        How.COPIED,
+        "an endpoint of the notifications service, the module its chapter copies from the"
+            + " repository");
   }
 
   private static Entry port(int port, int chapter, String why) {
