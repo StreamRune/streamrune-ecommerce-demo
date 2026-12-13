@@ -1680,8 +1680,8 @@ public class StreamRuneConfig {
         .registerSealed(org.streamrune.ecommerce.domain.customer.CustomerEvent.class)
         .registerSealed(org.streamrune.ecommerce.domain.payment.PaymentEvent.class)
         .registerSealed(org.streamrune.ecommerce.domain.inventory.InventoryEvent.class)
-        // Aggregate states, by simple class name: the bus snapshots a state under that name and
-        // refuses to write a snapshot for a state the registry does not resolve.
+        // Aggregate states, each named explicitly: the bus snapshots a state under that name and
+        // refuses to write a snapshot for a state class that has no registered name.
         .registerState("ProductState", ProductState.class)
         .registerState("OrderState", OrderState.class)
         .registerState("CustomerState", CustomerState.class)

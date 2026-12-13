@@ -161,14 +161,15 @@ public class StreamRuneFactory {
         // Every event record of a sealed event interface, under its simple name ("ProductCreated")
         .registerSealed(ProductEvent.class)
         .registerSealed(OrderEvent.class)
-        // CustomerRegistered and ProfileUpdated carry @Encrypted PII fields, so they must be
-        // registered for the wired PostgresCryptoEngine to encrypt them at rest.
+        // CustomerRegistered and ProfileUpdated carry @Encrypted PII fields, which the wired
+        // PostgresCryptoEngine encrypts at rest.
         .registerSealed(CustomerEvent.class)
         .registerSealed(PaymentEvent.class)
         .registerSealed(InventoryEvent.class)
-        // Aggregate state types — required so the command bus's snapshot policy can persist and
-        // rehydrate snapshots. Without these, every snapshot save fails best-effort with
-        // "state type 'XxxState' does not resolve in the EventTypeRegistry" and floods the log.
+        // Aggregate state types, each under an explicit name — required so the command bus's
+        // snapshot policy can persist and rehydrate snapshots. A state class with no registered
+        // name is refused with "No state type name is registered for <class>" and no snapshot is
+        // stored.
         .registerState("ProductState", ProductState.class)
         .registerState("OrderState", OrderState.class)
         .registerState("CustomerState", CustomerState.class)
