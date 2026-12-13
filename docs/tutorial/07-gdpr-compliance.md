@@ -17,7 +17,7 @@ Chapter 6 gave every customer their own AES-256-GCM key. Encrypted fields travel
 
 That observation is exactly how GDPR Article 17 — the right to erasure — is satisfied in an event-sourced system.
 
-Events are immutable. You cannot delete the `CustomerRegistered` event that captured Alice's name and email. But you do not need to delete the event: you just need to make the data permanently unreadable. If you delete Alice's encryption key, then every encrypted field in every event tied to her `customerId` becomes undecryptable. `CryptoShreddingModule` does not throw on a missing key — it writes `[REDACTED]` instead. The event stream stays intact and fully replayable; it just returns redacted values for the forgotten subject. Immutability is preserved, GDPR compliance is achieved.
+Events are immutable. You cannot delete the `CustomerRegistered` event that captured Alice's name and email. But you do not need to delete the event: you just need to make the data unreadable. If you delete Alice's encryption key, then every encrypted field in every event tied to her `customerId` becomes undecryptable. `CryptoShreddingModule` does not throw on a missing key — it writes `[REDACTED]` instead. The event stream stays intact and fully replayable; it just returns redacted values for the forgotten subject. Immutability is preserved, GDPR compliance is achieved.
 
 This approach is known as **crypto shredding**.
 
@@ -702,14 +702,14 @@ docker compose exec postgres psql -U postgres -d streamrune_ecommerce \
 
 This too returns zero rows — crypto shredding killed the ciphertext in the event stream, and the purger removed the decrypted copy the projection had stored.
 
-**The event stream is intact, but the PII is now unrecoverable.** The `CustomerRegistered` event still sits in `event_stream` — event sourcing never rewrites history — and its `@Encrypted` columns still hold the same Base64 ciphertext as before:
+**The event stream is intact, but the PII is now unreadable through the application.** The `CustomerRegistered` event still sits in `event_stream` — event sourcing never rewrites history — and its `@Encrypted` columns still hold the same Base64 ciphertext as before:
 
 ```bash
 docker compose exec postgres psql -U postgres -d streamrune_ecommerce \
   -c "SELECT event_type, payload->>'name' AS name_field FROM event_stream WHERE aggregate_type = 'customer' AND aggregate_id = 'c-alice' ORDER BY version;"
 ```
 
-You will see the original `CustomerRegistered` ciphertext plus a new `CustomerForgotten` row. But that ciphertext is now **permanently undecryptable**: its key was deleted (zero rows above). When the application reads this stream — the event store's `load`, and the Event Explorer endpoint of Chapter 15 — `CryptoShreddingModule` finds no key and substitutes `[REDACTED]` for every annotated field:
+You will see the original `CustomerRegistered` ciphertext plus a new `CustomerForgotten` row. But that ciphertext is now **undecryptable through the application**: its key row was deleted (zero rows above), and a tombstone refuses a new key for the subject. When the application reads this stream — the event store's `load`, and the Event Explorer endpoint of Chapter 15 — `CryptoShreddingModule` finds no key and substitutes `[REDACTED]` for every annotated field:
 
 ```json
 { "name": "[REDACTED]", "email": "[REDACTED]", "address": "[REDACTED]", "phone": "[REDACTED]" }
@@ -753,7 +753,7 @@ The demo stops at recording the request. To turn that request into a returned da
 
 ## What We Learned
 
-- **Crypto shredding** is the standard technique for GDPR erasure in event-sourced systems. Deleting the per-subject encryption key makes every `@Encrypted` field permanently unreadable on replay — across all events and all future reads. The event store remains intact. Crypto shredding does **not** reach read models that already stored decrypted plaintext; those need a separate purge.
+- **Crypto shredding** is the standard technique for GDPR erasure in event-sourced systems. Deleting the per-subject encryption key makes every `@Encrypted` field unreadable through StreamRune on replay — across all events and all future reads. The event store remains intact. On PostgreSQL the deleted key row's bytes stay in the table's pages, the WAL, replicas and physical backups until the table is rewritten (`VACUUM FULL encryption_keys`) and the WAL segments and backups that span the erasure have been recycled or have expired, so keep the retention of both within your erasure deadline; the framework's GDPR erasure guide, section "What an erasure leaves behind", sets this out per backend. Crypto shredding does **not** reach read models that already stored decrypted plaintext; those need a separate purge.
 - **`ForgetSubjectService`** wraps `CryptoEngine#deleteKey` with audit logging and idempotency guarantees, then runs the registered purgers and returns a `ForgetResult`. Calling it twice for the same subject is safe. It is **not** triggered by an event listener and there is no "forget marker" — the controller calls `forgetSubjectService.forget(subjectId, requester)` explicitly, right after dispatching `ForgetCustomer`.
 - **Report what actually happened.** The endpoint answers `200` only when `ForgetResult.fullyErased()` is `true`; a failed key deletion or a failed purger answers `500` with `keyDeleted`, `fullyErased` and `failedPurgers`. Every step is idempotent and the decider records nothing for a customer already forgotten, so sending the request again finishes an erasure that stopped part-way.
 - **`SubjectDataPurger`** is how the demo achieves *complete* erasure. `CustomerSubjectDataPurger` (`name()` = `"customers_view"`) deletes the read-model row that crypto shredding cannot touch. Register one purger per read model holding PII and pass them into `ForgetSubjectService.builder().purgers(...)`.

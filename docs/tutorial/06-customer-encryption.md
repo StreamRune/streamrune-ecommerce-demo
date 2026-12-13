@@ -16,7 +16,7 @@ Events are immutable. That is one of the core guarantees of event sourcing, and 
 
 In a traditional relational system, GDPR compliance is relatively mechanical: you find the row that holds the customer's name and email address, and you delete or blank it. In an event-sourced system there is no single row to update. The customer's name might appear in `CustomerRegistered`, `ProfileUpdated`, and any number of downstream projections. You cannot delete an event — the entire point of the log is that it never changes.
 
-The standard solution is **crypto-shredding**: instead of deleting the data, you delete the key. If every PII field is encrypted with a key that is unique to the data subject (the customer), then deleting that key renders all their personal data permanently unreadable across every event and every projection at once. The events remain intact and the stream is still replayable, but decrypted values come back as `[REDACTED]`.
+The standard solution is **crypto-shredding**: instead of deleting the data, you delete the key. If every PII field is encrypted with a key that is unique to the data subject (the customer), then deleting that key makes all their personal data unreadable through the application, across every event and every projection at once. The events remain intact and the stream is still replayable, but decrypted values come back as `[REDACTED]`.
 
 StreamRune implements this pattern through three collaborating pieces:
 
