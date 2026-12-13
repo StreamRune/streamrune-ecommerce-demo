@@ -247,12 +247,10 @@ public class StreamRuneProducer {
         .registerSealed(CustomerEvent.class)
         .registerSealed(PaymentEvent.class)
         .registerSealed(InventoryEvent.class)
-        // Aggregate state types — required so the command bus's snapshot policy
-        // (everyNEvents, on by default in the Quarkus auto-config) can persist and
-        // rehydrate snapshots. Without these, every snapshot save fails best-effort with
-        // "state type 'XxxState' does not resolve in the EventTypeRegistry"; the saga's
-        // multi-event order streams trip the threshold and flood the log. Mirrors the
-        // framework's own SimpleEventTypeRegistry example.
+        // Aggregate state types, each under an explicit name — required so the command bus's
+        // snapshot policy (everyNEvents, on by default in the Quarkus auto-config) can persist
+        // and rehydrate snapshots. A state class with no registered name is refused with "No
+        // state type name is registered for <class>" and no snapshot is stored.
         .registerState("ProductState", ProductState.class)
         .registerState("OrderState", OrderState.class)
         .registerState("CustomerState", CustomerState.class)

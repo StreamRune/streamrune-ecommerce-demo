@@ -569,7 +569,7 @@ curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" \
 
 Where Step 3 showed `Alice Smith`, the same request now prints `"[REDACTED]"`. The `CustomerRegistered` event still exists in the append-only event store — it cannot be deleted — but its encrypted fields cannot be decrypted because the key is gone, for an admin as for anyone else. The read model is handled separately: both the `CustomerProjection` (on the `CustomerForgotten` event) and the `CustomerSubjectDataPurger` **delete the `customers_view` row entirely** rather than leaving a redacted shell. In the frontend, switch to the Customers page; Alice's walkthrough row is gone — `GET /api/customers/cust-walkthrough` now returns `404 Not Found`.
 
-The event history is intact and auditable, but the personal data is irrecoverably gone — the ciphertext can never be decrypted and the read-model row is gone. Both GDPR requirements are satisfied simultaneously.
+The event history is intact and auditable, but the personal data is unreadable through the application — the key row is deleted, so the ciphertext cannot be decrypted by StreamRune, and the read-model row is gone. Copies of the key's bytes can remain in PostgreSQL's pages, WAL and backups until they are rewritten or expire (the framework's GDPR erasure guide, "What an erasure leaves behind"). Both GDPR requirements are satisfied simultaneously.
 
 ### Step 9: Check the Dead Letter Queue
 
@@ -1104,8 +1104,8 @@ public class StreamRuneConfig {
         .registerSealed(org.streamrune.ecommerce.domain.customer.CustomerEvent.class)
         .registerSealed(org.streamrune.ecommerce.domain.payment.PaymentEvent.class)
         .registerSealed(org.streamrune.ecommerce.domain.inventory.InventoryEvent.class)
-        // Aggregate states, by simple class name: the bus snapshots a state under that name and
-        // refuses to write a snapshot for a state the registry does not resolve.
+        // Aggregate states, each named explicitly: the bus snapshots a state under that name and
+        // refuses to write a snapshot for a state class that has no registered name.
         .registerState("ProductState", ProductState.class)
         .registerState("OrderState", OrderState.class)
         .registerState("CustomerState", CustomerState.class)
