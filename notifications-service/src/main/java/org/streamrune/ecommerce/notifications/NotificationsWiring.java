@@ -15,8 +15,12 @@ import javax.sql.DataSource;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.streamrune.core.EventTypeRegistry;
 import org.streamrune.core.SimpleEventTypeRegistry;
+import org.streamrune.core.Sort;
+import org.streamrune.core.SortDirection;
+import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.ProjectionName;
 import org.streamrune.ecommerce.notifications.NotificationCommand.RecordNotification;
 import org.streamrune.runtime.DeciderRegistration;
 
@@ -48,7 +52,10 @@ public class NotificationsWiring {
    * a 5-second wait for the write lock, write transactions that take the lock when they begin, and
    * deleted content overwritten. HikariCP hands out connections in autocommit mode, which the
    * backend requires too. Four connections: the backend holds one for its writes, the reads take
-   * the others.
+   * the others. The pool names its driver, so HikariCP creates it instead of asking {@code
+   * DriverManager}: a Quarkus native image is built without the service loader that would make the
+   * driver known there, and on the JVM {@code DriverManager} hands a driver only to the class
+   * loader that registered it.
    */
   @Produces
   @Singleton
@@ -70,6 +77,7 @@ public class NotificationsWiring {
     }
     HikariConfig config = new HikariConfig();
     config.setPoolName("notifications-sqlite");
+    config.setDriverClassName("org.sqlite.JDBC");
     config.setJdbcUrl(
         "jdbc:sqlite:file:"
             + absolute
@@ -120,5 +128,17 @@ public class NotificationsWiring {
   @Singleton
   ReceivedNotificationsProjection receivedNotifications(ProjectionRepository repository) {
     return new ReceivedNotificationsProjection(repository);
+  }
+
+  /**
+   * The index of {@code GET /received}'s read, newest first, over a table the service never trims;
+   * the integration declares it on the read-model store at startup.
+   */
+  @Produces
+  @Singleton
+  ProjectionIndex receivedNewestFirst() {
+    return ProjectionIndex.forSort(
+        ProjectionName.of(ReceivedNotificationsProjection.NAME),
+        Sort.by("receivedAt", SortDirection.DESC));
   }
 }

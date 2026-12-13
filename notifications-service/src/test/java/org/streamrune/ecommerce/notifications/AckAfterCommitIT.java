@@ -67,7 +67,7 @@ class AckAfterCommitIT {
             }
           };
       new IntegrationEventConsumer(crashAfterCommit, Clock.systemUTC(), factory, queue)
-          .consume(crashingChannel, queue);
+          .consume(crashingChannel, queue, () -> {});
 
       broker.publishTo(queue, entryId, "OrderConfirmed", "{\"orderId\":\"o-crash\"}");
 

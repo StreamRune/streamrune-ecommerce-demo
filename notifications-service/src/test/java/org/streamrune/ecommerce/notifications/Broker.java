@@ -57,15 +57,6 @@ final class Broker implements AutoCloseable {
         body);
   }
 
-  /** Publishes a message that names no entry id. */
-  void publishWithoutEntryId(String type, String body) throws Exception {
-    send(
-        "streamrune.events",
-        "integration.event",
-        new AMQP.BasicProperties.Builder().type(type).contentType("application/json").build(),
-        body);
-  }
-
   /** Publishes as the e-shop does, straight to {@code queue} (the default exchange). */
   void publishTo(String queue, String entryId, String type, String body) throws Exception {
     send(
@@ -77,6 +68,11 @@ final class Broker implements AutoCloseable {
             .contentType("application/json")
             .build(),
         body);
+  }
+
+  /** Publishes {@code properties} and {@code body} straight to {@code queue}. */
+  void sendTo(String queue, AMQP.BasicProperties properties, String body) throws Exception {
+    send("", queue, properties, body);
   }
 
   Channel channel() {

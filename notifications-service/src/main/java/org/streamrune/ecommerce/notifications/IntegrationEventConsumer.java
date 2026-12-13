@@ -5,6 +5,8 @@ import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
 import com.rabbitmq.client.Delivery;
+import com.rabbitmq.client.Recoverable;
+import com.rabbitmq.client.RecoveryListener;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -22,7 +24,9 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.CommandBus;
+import org.streamrune.core.CommandFailureClassification;
 import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.LogSanitizer;
 import org.streamrune.ecommerce.notifications.NotificationCommand.RecordNotification;
 
 /**
@@ -37,6 +41,12 @@ import org.streamrune.ecommerce.notifications.NotificationCommand.RecordNotifica
  * appended then; after the commit and before the ack, it is delivered again and the decider finds
  * the stream and appends nothing ({@link NotificationDecider}).
  *
+ * <p><b>A refusal for good is not requeued.</b> A command the framework refuses as a permanent
+ * rejection ({@link CommandFailureClassification#isPermanentRejection}) is refused the same way on
+ * every delivery: a body the event store cannot store ({@code UnstorableValueException}, a string
+ * holding U+0000 for one), or another invalid input. It is logged at {@code ERROR} and rejected
+ * without requeue, as a message without an entry id is.
+ *
  * <p><b>The entry id</b> is the AMQP {@code messageId}, or the {@code X-Outbox-Entry-Id} header
  * when there is none; the e-shop sets both. A message with neither, or with an id no aggregate id
  * can be, is logged at {@code ERROR} and rejected without requeue: an id made up here would merge
@@ -45,7 +55,9 @@ import org.streamrune.ecommerce.notifications.NotificationCommand.RecordNotifica
  * <p><b>The connection</b> is opened when the application starts, and tried again every {@value
  * #RECONNECT_SECONDS} seconds while the broker cannot be reached. Once open, the client's automatic
  * recovery (its default, set explicitly) reconnects it and restores the channel, the topology it
- * declared and the consumer.
+ * declared and the consumer; the service logs the loss and the recovery. Recovery does not cover a
+ * consumer the broker cancels, for example when the queue is deleted: the service then opens a new
+ * connection, declares the queue again and consumes it.
  */
 @ApplicationScoped
 public class IntegrationEventConsumer {
@@ -162,6 +174,7 @@ public class IntegrationEventConsumer {
       Connection opened = null;
       try {
         opened = factory.newConnection(CONNECTION_NAME);
+        watch(opened);
         Channel channel = opened.createChannel();
         declareTopology(channel, queue);
         synchronized (this) {
@@ -171,7 +184,7 @@ public class IntegrationEventConsumer {
           }
           connection = opened;
         }
-        consume(channel, queue);
+        consume(channel, queue, this::consumeAgain);
         LOG.info("Consuming integration events from queue {}", queue);
         return;
       } catch (IOException | TimeoutException | RuntimeException e) {
@@ -191,6 +204,53 @@ public class IntegrationEventConsumer {
     }
   }
 
+  /** Logs a connection lost and recovered; the client's own log has only its stack traces. */
+  private void watch(Connection opened) {
+    opened.addShutdownListener(
+        cause -> {
+          if (!cause.isInitiatedByApplication()) {
+            LOG.warn("Lost the RabbitMQ connection; the client reconnects: {}", cause.getMessage());
+          }
+        });
+    if (opened instanceof Recoverable recoverable) {
+      recoverable.addRecoveryListener(
+          new RecoveryListener() {
+            @Override
+            public void handleRecovery(Recoverable recovered) {
+              LOG.info("Reconnected to RabbitMQ; consuming queue {} again", queue);
+            }
+
+            @Override
+            public void handleRecoveryStarted(Recoverable recovering) {}
+          });
+    }
+  }
+
+  /**
+   * The broker cancelled the consumer, which the client's recovery does not restore: drops the
+   * connection and connects again, which declares the queue and consumes it.
+   */
+  private void consumeAgain() {
+    LOG.error(
+        "The broker cancelled the consumer of queue {}; connecting again to declare and consume it",
+        queue);
+    synchronized (this) {
+      if (stopped) {
+        return;
+      }
+      Connection cancelled = connection;
+      connection = null;
+      connector =
+          Thread.ofVirtual()
+              .name("notifications-amqp-connect")
+              .start(
+                  () -> {
+                    closeQuietly(cancelled);
+                    connect();
+                  });
+    }
+  }
+
   /** The exchange, the durable queue and the binding, as the e-shop's publisher declares them. */
   static void declareTopology(Channel channel, String queue) throws IOException {
     channel.exchangeDeclare(EXCHANGE, "topic", /* durable= */ true);
@@ -199,28 +259,36 @@ public class IntegrationEventConsumer {
     channel.queueBind(queue, EXCHANGE, BINDING);
   }
 
-  /** Consumes {@code queue} on {@code channel} with manual acks. */
-  void consume(Channel channel, String queue) throws IOException {
+  /**
+   * Consumes {@code queue} on {@code channel} with manual acks; {@code onCancel} runs when the
+   * broker cancels the consumer.
+   */
+  void consume(Channel channel, String queue, Runnable onCancel) throws IOException {
     channel.basicQos(PREFETCH);
     channel.basicConsume(
         queue,
         /* autoAck= */ false,
         (tag, delivery) -> handle(channel, delivery),
-        tag -> LOG.warn("The broker cancelled the consumer of queue {}", queue));
+        tag -> onCancel.run());
   }
 
   /** Records one delivery, then acks it; see the class description for the order. */
   void handle(Channel channel, Delivery delivery) {
     long tag = delivery.getEnvelope().getDeliveryTag();
     AMQP.BasicProperties properties = delivery.getProperties();
-    String type = properties.getType() == null ? "unknown" : properties.getType();
+    String type =
+        properties.getType() == null || properties.getType().isBlank()
+            ? "unknown"
+            : properties.getType();
+    // For the log only: the type is the sender's text, and a line break in it would forge a line.
+    String loggedType = LogSanitizer.sanitizeForLog(type);
     String entryId = entryId(properties);
     try {
       if (entryId == null) {
         LOG.error(
             "Rejected an integration event of type {} without an entry id: it has no messageId"
                 + " and no {} header",
-            type,
+            loggedType,
             ENTRY_ID_HEADER);
         channel.basicReject(tag, /* requeue= */ false);
         return;
@@ -228,7 +296,7 @@ public class IntegrationEventConsumer {
       try {
         AggregateId.of(entryId);
       } catch (IllegalArgumentException e) {
-        LOG.error("Rejected an integration event of type {}: {}", type, e.getMessage());
+        LOG.error("Rejected an integration event of type {}: {}", loggedType, e.getMessage());
         channel.basicReject(tag, /* requeue= */ false);
         return;
       }
@@ -236,16 +304,32 @@ public class IntegrationEventConsumer {
       var command =
           new RecordNotification(
               entryId, type, body, clock.instant().truncatedTo(ChronoUnit.MICROS));
+      CommandBus.CommandResult result;
       try {
-        commandBus.execute(command);
+        result = commandBus.execute(command);
       } catch (RuntimeException e) {
+        if (CommandFailureClassification.isPermanentRejection(e)) {
+          // Refused for good: every redelivery is refused the same way.
+          LOG.error(
+              "Rejected entry {} of type {}: {}: {}",
+              entryId,
+              loggedType,
+              e.getClass().getSimpleName(),
+              e.getMessage());
+          channel.basicReject(tag, /* requeue= */ false);
+          return;
+        }
         LOG.warn("Recording entry {} failed; the broker delivers it again", entryId, e);
         pause();
         channel.basicNack(tag, /* multiple= */ false, /* requeue= */ true);
         return;
       }
       channel.basicAck(tag, /* multiple= */ false);
-      LOG.info("Received integration event type={} entryId={}", type, entryId);
+      if (result.events().isEmpty()) {
+        LOG.info("Entry {} of type {} is recorded already; acked again", entryId, loggedType);
+      } else {
+        LOG.info("Received integration event type={} entryId={}", loggedType, entryId);
+      }
     } catch (IOException | RuntimeException e) {
       // The channel is gone: the broker requeues every unacked delivery of it and delivers it
       // again, on the recovered channel or to the next consumer.

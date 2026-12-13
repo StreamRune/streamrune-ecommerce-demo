@@ -6,16 +6,21 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
 
 /**
  * What the service needs to run in a test: a real RabbitMQ broker (Testcontainers) and a SQLite
- * file in a directory of its own, which the service creates at its start.
+ * file in a directory of its own, which the service creates at its start and this resource deletes
+ * when the tests are done.
  */
 public class NotificationsTestResources implements QuarkusTestResourceLifecycleManager {
 
   private RabbitMQContainer rabbit;
+
+  private Path directory;
 
   @Override
   public Map<String, String> start() {
@@ -24,7 +29,6 @@ public class NotificationsTestResources implements QuarkusTestResourceLifecycleM
     rabbit =
         new RabbitMQContainer("rabbitmq:3-management").withStartupTimeout(Duration.ofSeconds(120));
     rabbit.start();
-    Path directory;
     try {
       directory = Files.createTempDirectory("notifications-test");
     } catch (IOException e) {
@@ -42,6 +46,16 @@ public class NotificationsTestResources implements QuarkusTestResourceLifecycleM
   public void stop() {
     if (rabbit != null) {
       rabbit.stop();
+    }
+    if (directory != null) {
+      try (Stream<Path> files = Files.walk(directory)) {
+        // Deepest first: a directory is deleted after what it holds.
+        for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
+          Files.deleteIfExists(file);
+        }
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
     }
   }
 }
