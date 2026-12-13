@@ -824,7 +824,7 @@ Just as you did for products (chapter 2) and customers (chapter 6, Step 5), regi
 
 The call registers the five records of the sealed `OrderEvent` interface under their simple names, `OrderPlaced` to `OrderCancelled`; `OrderEvent.OrderLine` is a record nested in the interface that does not implement it, so it is not an event and is not registered. The listing names the interface by its full name, as for products and customers, so no import is needed.
 
-Snapshots need one more registration. The event store saves a snapshot under the name the registry gives the state class, the name passed to `registerState` (here `ProductState`, `OrderState`, `CustomerState`), and refuses to write one for a state class that has no registered name: the command fails with an `UnregisteredEventClassException` ("No state type name is registered for ...: register the class in the EventTypeRegistry ... before it is stored"), nothing is stored for the snapshot, and the events stay committed. Register each aggregate state in the same builder:
+Snapshots need one more registration. The event store saves a snapshot under the name the registry gives the state class, the name passed to `registerState` (here `ProductState`, `OrderState`, `CustomerState`), and refuses to write one for a state class that has no registered name. The command still succeeds and its events stay committed, but no snapshot is stored: the bus logs `Snapshot save failed after commit` with an `UnregisteredEventClassException` ("No state type name is registered for ...: register the class in the EventTypeRegistry ... before it is stored"), and every later snapshot attempt fails the same way. Register each aggregate state in the same builder:
 
 ```java
 .registerState("ProductState", ProductState.class)
