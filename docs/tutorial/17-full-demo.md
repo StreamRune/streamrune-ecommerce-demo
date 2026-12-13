@@ -240,14 +240,14 @@ Because each command is skipped on its own evidence, a start that was interrupte
 
 ### Step 1: Start Everything with Docker Compose
 
-Build the Spring Boot and notifications-service JARs, then start all services:
+Build the Spring Boot JAR and the notifications service's Quarkus application, then start all services:
 
 ```bash
-./gradlew :spring-app:bootJar :notifications-service:bootJar
+./gradlew :spring-app:bootJar :notifications-service:quarkusBuild
 docker compose up
 ```
 
-Docker Compose starts five services: PostgreSQL (with the data of the earlier chapters, in the `pgdata` volume; on a new volume the database is empty, and the backend creates the schema when it starts), RabbitMQ (ports 5672/15672), the Spring Boot backend (port 8080), the notifications-service outbox consumer (port 8090), and the Next.js frontend (port 3000). Wait for the backend to log `Started SpringEcommerceApplication`.
+Docker Compose starts five services: PostgreSQL (with the data of the earlier chapters, in the `pgdata` volume; on a new volume the database is empty, and the backend creates the schema when it starts), RabbitMQ (ports 5672/15672), the Spring Boot backend (port 8080), the notifications-service outbox consumer (port 8090, with its SQLite file in the `notifications-data` volume), and the Next.js frontend (port 3000). Wait for the backend to log `Started SpringEcommerceApplication`.
 
 Verify that the application is healthy:
 
@@ -745,6 +745,9 @@ services:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USERNAME: guest
       RABBITMQ_PASSWORD: guest
+    # The service's SQLite file, /data/notifications.db, outlives the container on this volume.
+    volumes:
+      - notifications-data:/data
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -774,12 +777,13 @@ services:
 
 volumes:
   pgdata:
+  notifications-data:
 ```
 
-A deadline of one and a half seconds, timeout runners that look every 200 ms and saga commands delayed by up to 500 ms make a fulfillment take about as long as its deadline: some complete, some are compensated at their deadline, and some deadlines pass while a forward command is on its way to the event store. The delay is set for the four saga steps the leader runs at once by default (Chapter 11, Step 6): the steps of different sagas overlap, so each saga's commands, not a queue of sagas, decide how long a fulfillment takes. Start both backends that way, with the health details on (build the JARs first, as in Step 1):
+A deadline of one and a half seconds, timeout runners that look every 200 ms and saga commands delayed by up to 500 ms make a fulfillment take about as long as its deadline: some complete, some are compensated at their deadline, and some deadlines pass while a forward command is on its way to the event store. The delay is set for the four saga steps the leader runs at once by default (Chapter 11, Step 6): the steps of different sagas overlap, so each saga's commands, not a queue of sagas, decide how long a fulfillment takes. Start both backends that way, with the health details on (build what the images copy first, as in Step 1):
 
 ```bash
-./gradlew :spring-app:bootJar :notifications-service:bootJar
+./gradlew :spring-app:bootJar :notifications-service:quarkusBuild
 MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS=always APP_SAGA_FULFILLMENT_TIMEOUT=1500ms \
   APP_SAGA_TIMEOUT_POLL_INTERVAL=200ms APP_CHAOS_SAGA_COMMAND_DELAY_MAX=500ms \
   docker compose --profile two-backends up -d --build
