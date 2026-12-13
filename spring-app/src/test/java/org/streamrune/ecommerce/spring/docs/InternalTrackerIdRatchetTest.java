@@ -265,7 +265,38 @@ class InternalTrackerIdRatchetTest {
    */
   private static final Pattern REVIEW_ID =
       Pattern.compile(
-          "\\bFIX [0-9]+\\b|\\bMinor-[0-9]+\\b|\\(Fix [0-9]+\\)|(?://|#|\\*)\\s*Fix [0-9]+:");
+          "\\bFIX [0-9]+\\b|\\bDefect [0-9]+\\b|\\bMinor-[0-9]+\\b|\\(Fix [0-9]+\\)|(?://|#|\\*)\\s*Fix [0-9]+:");
+
+  private static final String HISTORY_WORDS =
+      "(?i)\\b(?:previously|historically|until now|now also|no longer"
+          + "|this wave(?! of\\b)"
+          + "|before this (?:fix|change|release|rule)|this fix\\b|\\bas before(?=[;,.])"
+          + "|\\bthat was (?:removed|renamed|replaced)\\b"
+          + "|\\b(?:as this|as it) once did\\b"
+          + "|\\boriginally (?:learned|waved|came|shipped|meant|built|did)\\b"
+          + "|\\bprior releases?\\b"
+          + "|\\bearlier (?:review|regression test|release|version)\\b|\\bpre-1\\.0\\b"
+          + "|\\bthe (?:old|previous|earlier|former|prior) (?:code|rule|implementation|behaviou?r)\\b"
+          + "|\\bthe (?:old|previous|earlier|former|prior) \\{@code"
+          + "|\\bprevious shape\\b"
+          + "|\\b(?:the )?(?:old|previous|earlier|former|prior) (?:unconditional|body|reasoning"
+          + "|default|fallback|remedy|binning|three-minute)\\b"
+          + "|(?<!\\b(?:is|are|was|were|be|been|being)(?: [a-z]{1,20})? )used to)\\b";
+
+  /** The forms of "now" that state a change; see {@link #HISTORY_NARRATION}. */
+  private static final String NOW_FORMS =
+      "\\b(?:is|are|was|were) now\\b"
+          + "|\\bnow (?:refus|fail|reject|honou?r|mirror|re-read|report|appl|us|keep|treat|skip"
+          + "|requir|detect|stop|cost|record|return|throw)(?:e[sd]?|s)?\\b"
+          + "|\\bnow (?:takes|reads|applies)\\b"
+          + "|\\bnow (?:enforc|funnel|open|ask|push|mean|protect|demand|abstain|re-run|fold"
+          + "|classif|live)(?:e[sd]?|s)?\\b";
+
+  /** What follows the alternatives of {@link #HISTORY_WORDS} in the pattern. */
+  private static final String HISTORY_TAIL =
+      "|\\bbefore this,"
+          + "|\\bexactly as before\\b"
+          + "(?!\\s+(?:the|a|an|its|this|that|their|any|each|every)\\b)";
 
   /**
    * Narration of an earlier behaviour of the code, in any letter case: the words that describe a
@@ -282,17 +313,19 @@ class InternalTrackerIdRatchetTest {
    * used to compute", "was successfully used to rehydrate"), the passive of "use"; "this wave of"
    * ("replicas that join this wave of appends"), a state at run time; "before this" without the
    * comma ("before this call returns"); and "exactly as before" followed by an article or a
-   * determiner ("exactly as before the reinstate"), a state at run time.
+   * determiner ("exactly as before the reinstate"), a state at run time. The tutorial chapters are
+   * checked with {@link #TUTORIAL_NARRATION}, which leaves out the forms of "now" ("is now", "now
+   * reads", "now takes"): a step states what the reader's project looks like after it.
    */
   private static final Pattern HISTORY_NARRATION =
-      Pattern.compile(
-          "(?i)\\b(?:previously|historically|until now|now also|no longer"
-              + "|this wave(?! of\\b)"
-              + "|before this (?:fix|change|release)"
-              + "|(?<!\\b(?:is|are|was|were|be|been|being)(?: [a-z]{1,20})? )used to)\\b"
-              + "|\\bbefore this,"
-              + "|\\bexactly as before\\b"
-              + "(?!\\s+(?:the|a|an|its|this|that|their|any|each|every)\\b)");
+      Pattern.compile(HISTORY_WORDS + "|" + NOW_FORMS + HISTORY_TAIL);
+
+  /**
+   * {@link #HISTORY_NARRATION} without the forms of "now" that a tutorial step uses for the state
+   * of the reader's project ("{@code GlobalExceptionHandler} now reads:", "All four projections are
+   * now wired"). Applied to the tutorial chapters ({@link #isTutorial}).
+   */
+  private static final Pattern TUTORIAL_NARRATION = Pattern.compile(HISTORY_WORDS + HISTORY_TAIL);
 
   /**
    * Work deferred to the project roadmap ("on the" followed by "roadmap"), in any letter case:
@@ -447,7 +480,8 @@ class InternalTrackerIdRatchetTest {
     if (!testSource && FIX_HISTORY.matcher(line).find()) {
       return "FIX_HISTORY";
     }
-    if (!testSource && !classified.sample() && startsHere(HISTORY_NARRATION, line, nextText)) {
+    Pattern narration = isTutorial(relative) ? TUTORIAL_NARRATION : HISTORY_NARRATION;
+    if (!testSource && !classified.sample() && startsHere(narration, line, nextText)) {
       return "HISTORY_NARRATION";
     }
     if (CRASH_POINT_LABEL.matcher(line).find()) {
@@ -544,6 +578,11 @@ class InternalTrackerIdRatchetTest {
     return classified;
   }
 
+  /** Whether a repository-relative path is a tutorial chapter. */
+  static boolean isTutorial(String relative) {
+    return relative.startsWith("docs/tutorial/");
+  }
+
   /**
    * Whether a repository-relative path is a test source file: a {@code src/test} tree of a module,
    * or the frontend's {@code tests} directory.
@@ -610,7 +649,8 @@ class InternalTrackerIdRatchetTest {
             "a timeout (Fi" + "x 4) is fatal",
             "    // Fi" + "x 2: the claim is released",
             "   * Fi" + "x 7: queues the action",
-            "# Fi" + "x 1: the oldest server")) {
+            "# Fi" + "x 1: the oldest server",
+            "see Defe" + "ct 4")) {
       assertTrue(REVIEW_ID.matcher(reviewId).find(), "the rule must reject: " + reviewId);
     }
     for (String narration :
@@ -636,7 +676,22 @@ class InternalTrackerIdRatchetTest {
             "Befo" + "re this, the guard was a flag",
             "tolerated exactly as befo" + "re.",
             "threads it in exactly as befo" + "re even with zero registrations",
-            "and stays exactly as befo" + "re (the erased subject)")) {
+            "and stays exactly as befo" + "re (the erased subject)",
+            "the exact log storm that was remo" + "ved",
+            "as this on" + "ce did",
+            "the bus now enfo" + "rces a budget",
+            "every adapter now funn" + "els through it",
+            "the drain now fol" + "ds the sweep",
+            "now mea" + "ns an implementation claimed it",
+            "the build now refu" + "ses to boot",
+            "it is now ret" + "ried",
+            "which only the first originally lea" + "rned",
+            "every pri" + "or release shipped unbounded",
+            "caught in an earl" + "ier review",
+            "(a pre-1" + ".0 leftover)",
+            "the old {@code ENT" + "RY} default",
+            "the previous unconditi" + "onal empty body",
+            "produced by the previous sha" + "pe")) {
       assertTrue(HISTORY_NARRATION.matcher(narration).find(), "the rule must reject: " + narration);
     }
     for (String roadmap :
@@ -782,7 +837,12 @@ class InternalTrackerIdRatchetTest {
             "as it was before the transaction",
             "each wave of concurrent appends",
             "So far you have created the demo data by hand",
-            "In the previous chapter you added the order aggregate")) {
+            "In the previous chapter you added the order aggregate",
+            "the entry is removed from the table",
+            "the old value of the offset",
+            "the release before the prior one",
+            "Instant.now() returns the clock",
+            "the pre-10 versions")) {
       assertFalse(FORBIDDEN.matcher(ordinary).find(), "must not flag: " + ordinary);
       assertFalse(CRASH_POINT_LABEL.matcher(ordinary).find(), "must not flag: " + ordinary);
       assertFalse(SHORT_LABEL.matcher(ordinary).find(), "must not flag: " + ordinary);
@@ -800,6 +860,22 @@ class InternalTrackerIdRatchetTest {
     List<String> chapter =
         List.of("Text before.", "```java", "// " + narration, "```", "Version `1.0 " + ".` here.");
     assertNoneFlagged("docs/tutorial/x.md", chapter);
+    // A tutorial step states the reader's project with "now"; a main source may not.
+    assertNoneFlagged(
+        "docs/tutorial/x.md",
+        List.of("`GlobalExceptionHandler` now reads:", "All four projections are now wired."));
+    assertEquals(
+        "HISTORY_NARRATION",
+        ruleBrokenBy(
+            "a/src/main/java/A.java",
+            classify("A.java", List.of("  // the build now refu" + "ses to boot")).getFirst(),
+            null));
+    assertEquals(
+        "HISTORY_NARRATION",
+        ruleBrokenBy(
+            "docs/tutorial/x.md",
+            classify("docs/tutorial/x.md", List.of("The step no lo" + "nger helps")).getFirst(),
+            null));
     List<String> javadoc =
         List.of(
             "  /**",

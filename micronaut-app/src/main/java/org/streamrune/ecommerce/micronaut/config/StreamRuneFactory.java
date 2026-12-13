@@ -215,7 +215,7 @@ public class StreamRuneFactory {
    * <p>The claim lease (2 minutes) must strictly exceed {@link RabbitMqFactory#outboxPublisher}'s
    * in-flight horizon: its default 30s {@code publishBlockBudget} plus its 30s {@code
    * confirmTimeout} give a 60s horizon, plus the framework's recommended 30s margin — 90s minimum.
-   * {@code OutboxPoller.Builder.build()} now refuses to boot when the lease does not exceed the
+   * {@code OutboxPoller.Builder.build()} refuses to boot when the lease does not exceed the
    * horizon.
    *
    * <p>STRICT_PER_AGGREGATE (the default, stated here so the choice is visible): the demo's outbox
