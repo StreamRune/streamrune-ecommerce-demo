@@ -149,10 +149,21 @@ second_instance_refused() {
 }
 
 stop_binary() {
+  # SIGTERM, then at most 30 s for the binary to exit: a binary that hangs on shutdown fails the run
+  # instead of holding it.
   echo "▶ Stopping the binary (SIGTERM) …"
   kill -TERM "$PID"
-  wait "$PID" || true
+  for _ in $(seq 1 30); do
+    if ! kill -0 "$PID" 2>/dev/null; then
+      wait "$PID" || true
+      PID=""
+      return 0
+    fi
+    sleep 1
+  done
+  kill -KILL "$PID" 2>/dev/null || true
   PID=""
+  fail "The binary did not exit within 30 s of SIGTERM."
 }
 
 report_memory() {
