@@ -112,6 +112,9 @@ services:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_USERNAME: guest
       RABBITMQ_PASSWORD: guest
+    # The service's SQLite file, /data/notifications.db, outlives the container on this volume.
+    volumes:
+      - notifications-data:/data
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -141,3 +144,4 @@ services:
 
 volumes:
   pgdata:
+  notifications-data:

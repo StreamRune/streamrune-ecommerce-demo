@@ -23,5 +23,8 @@ Thumbs.db
 # Docker
 pgdata/
 
+# The notifications service's SQLite file of a local run (and its -wal, -shm and .lock files)
+notifications-service/data/
+
 # Python (the soak harness in scripts/soak)
 __pycache__/

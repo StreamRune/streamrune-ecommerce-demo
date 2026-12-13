@@ -2,7 +2,7 @@
 .gradle
 **/build
 !spring-app/build/libs
-!notifications-service/build/libs
+!notifications-service/build/quarkus-app
 **/node_modules
 **/.next
 docs
