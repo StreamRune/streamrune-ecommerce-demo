@@ -111,17 +111,19 @@ SELECT 'order confirmed without a captured payment' AS violation,
                     WHERE p.aggregate_type = 'payment' AND p.aggregate_id = 'pay-' || c.aggregate_id
                       AND p.event_type IN ('PaymentRefunded', 'PaymentVoided')));
 
--- A forward command of a fulfillment saga (key saga:<sagaId>:<offset>:<index>) stored after the
--- first compensation command of the same saga (key saga:<sagaId>:episode:<version>:comp:<index>).
+-- A forward command of a fulfillment saga (key saga:order-fulfillment:<sagaId>:<offset>:<index>)
+-- stored after the first compensation command of the same saga (key
+-- saga:order-fulfillment:<sagaId>:episode:<version>:comp:<index>). The saga's name,
+-- order-fulfillment, is the second part of the key and its id the third.
 -- A command's events are the versions of its stream in (final_version - event_count, final_version].
 SELECT 'forward command stored after its saga''s compensation' AS violation,
-       substr(split_part(f.idempotency_key, ':', 2), 13) AS order_id,
+       substr(split_part(f.idempotency_key, ':', 3), 13) AS order_id,
        f.idempotency_key || ' after ' || c.idempotency_key AS detail
   FROM command_inbox f
   JOIN command_inbox c
-    ON split_part(c.idempotency_key, ':', 2) = split_part(f.idempotency_key, ':', 2)
- WHERE c.idempotency_key LIKE 'saga:fulfillment-%:episode:%:comp:%'
-   AND f.idempotency_key LIKE 'saga:fulfillment-%'
+    ON split_part(c.idempotency_key, ':', 3) = split_part(f.idempotency_key, ':', 3)
+ WHERE c.idempotency_key LIKE 'saga:order-fulfillment:fulfillment-%:episode:%:comp:%'
+   AND f.idempotency_key LIKE 'saga:order-fulfillment:fulfillment-%'
    AND f.idempotency_key NOT LIKE 'saga:%:episode:%'
    AND (SELECT max(e.global_offset) FROM event_stream e
          WHERE e.aggregate_type = f.aggregate_type AND e.aggregate_id = f.aggregate_id

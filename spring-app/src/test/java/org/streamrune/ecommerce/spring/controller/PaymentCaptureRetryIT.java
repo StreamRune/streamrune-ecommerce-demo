@@ -20,15 +20,13 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.CausationId;
 import org.streamrune.core.types.CorrelationId;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
-import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.domain.common.Money;
 import org.streamrune.ecommerce.domain.inventory.InventoryCommand;
 import org.streamrune.ecommerce.domain.inventory.InventoryState;
 import org.streamrune.ecommerce.domain.order.OrderState;
-import org.streamrune.ecommerce.domain.payment.PaymentCommand;
 import org.streamrune.ecommerce.domain.payment.PaymentState;
 import org.streamrune.ecommerce.domain.product.ProductCommand;
 import org.streamrune.ecommerce.spring.AbstractIntegrationTest;
@@ -109,15 +107,14 @@ class PaymentCaptureRetryIT extends AbstractIntegrationTest {
     EventMetadata captured = events(PaymentState.TYPE, paymentId).get(1).metadata();
     SagaId sagaId = new SagaId("fulfillment-" + orderId);
     assertThat(initiated.metadata().sagaOrigin())
-        .isEqualTo(
-            SagaOrigin.dispatchedBy(SagaType.fromClass(OrderFulfillmentState.class), sagaId));
+        .isEqualTo(SagaOrigin.dispatchedBy(OrderFulfillmentSaga.SAGA_TYPE, sagaId));
     assertThat(captured.sagaOrigin())
-        .isEqualTo(new SagaOrigin(SagaType.fromClass(OrderFulfillmentState.class), sagaId, 1));
+        .isEqualTo(new SagaOrigin(OrderFulfillmentSaga.SAGA_TYPE, sagaId, 1));
     assertThat(captured.causationId())
         .isEqualTo(CausationId.of(initiated.metadata().eventId().value()));
     assertThat(captured.correlationId())
         .isEqualTo(initiated.metadata().correlationId())
-        .isEqualTo(CorrelationId.of("streamrune:saga:" + sagaId.value()));
+        .isEqualTo(CorrelationId.of("streamrune:saga:order-fulfillment:" + sagaId.value()));
     assertThat(captured.userId()).as("no user issued the capture").isNull();
   }
 
@@ -242,7 +239,7 @@ class PaymentCaptureRetryIT extends AbstractIntegrationTest {
   private List<DeadLetterQueue.DeadLetterEntry> captureDeadLetters(String paymentId) {
     return deadLetterQueue.read(1000).stream()
         .filter(e -> e.aggregateId().value().equals(paymentId))
-        .filter(e -> e.commandType().equals(PaymentCommand.CapturePayment.class.getName()))
+        .filter(e -> e.commandType().equals("CapturePayment"))
         .toList();
   }
 

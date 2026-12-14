@@ -193,7 +193,7 @@ class SagaControllerIT extends AbstractIntegrationTest {
                             String sagaType = (String) s.get("sagaType");
                             String state = (String) s.get("state");
                             return sagaType != null
-                                && sagaType.contains("Fulfillment")
+                                && sagaType.equals("order-fulfillment")
                                 && state != null
                                 && state.contains(oid);
                           });

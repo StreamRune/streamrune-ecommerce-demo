@@ -22,10 +22,9 @@ import org.streamrune.ecommerce.domain.product.ProductCommand;
  * Pins what the GraalVM native image needs for the sealed hierarchies and the outbox DTOs. A native
  * image answers {@code Class#getPermittedSubclasses()} only for a sealed type registered for
  * reflection itself; registering its records alone ({@code reflect-config.json}) leaves the sealed
- * type reporting no permitted subclasses, and StreamRune's startup walks (the {@code Encrypted}
- * check when the command bus is built, the dead-letter runner's {@code
- * registerCommand(InventoryCommand.class)}) then refuse to start the application. On Micronaut the
- * registration has to be a {@code {"type": ...}} entry in the app's {@code
+ * type reporting no permitted subclasses, and StreamRune's startup walks (the command names and the
+ * {@code Encrypted} check when the command bus is built) then refuse to start the application. On
+ * Micronaut the registration has to be a {@code {"type": ...}} entry in the app's {@code
  * reachability-metadata.json}: a Micronaut {@code @TypeHint} naming the sealed type was tried first
  * and the binary still refused. Runs on the JVM, so the rule is checked on every build, not only
  * after a native compile.

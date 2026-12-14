@@ -25,7 +25,6 @@ import org.streamrune.core.types.CorrelationId;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
-import org.streamrune.ecommerce.domain.product.ProductCommand;
 import org.streamrune.ecommerce.domain.product.ProductEvent;
 import org.streamrune.ecommerce.domain.product.ProductState;
 import org.streamrune.ecommerce.queries.dto.ProductView;
@@ -157,7 +156,7 @@ class DeadLetterReplayAuthorizationIT extends AbstractIntegrationTest {
     deadLetterQueue.publish(
         new DeadLetterPublishRequest(
             "{\"productId\":\"" + pid + "\"}",
-            ProductCommand.DiscontinueProduct.class.getName(),
+            "DiscontinueProduct",
             commandId,
             StreamId.of(ProductState.TYPE, AggregateId.of(pid)),
             IllegalStateException.class.getName(),

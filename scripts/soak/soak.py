@@ -40,7 +40,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_PROJECT = "streamrune-soak"
 DB = "streamrune_ecommerce"
-SAGA_TYPE = "org.streamrune.ecommerce.commands.saga.OrderFulfillmentState"
+SAGA_TYPE = "order-fulfillment"
 ADMIN = "soak-admin"
 RABBIT_API = ("localhost", 15672)
 AUDIT_QUEUE = "soak.audit"
@@ -1653,7 +1653,7 @@ def check(run, stop_apps=None):
         if kind:
             expl[kind] += 1
         else:
-            bad.append(f"{cid} {e['command_type'].rsplit('$', 1)[-1]} {e['aggregate_id']} at {iso(e['published'])}: "
+            bad.append(f"{cid} {e['command_type']} {e['aggregate_id']} at {iso(e['published'])}: "
                        f"{e['error_type']} {e['error_message']}")
     other = sql_rows("""SELECT 'saga' AS kind, saga_id AS id, event_type, error_type, left(error_message, 160) AS msg,
                                extract(epoch FROM first_faulted_at) AS t FROM saga_dead_letters

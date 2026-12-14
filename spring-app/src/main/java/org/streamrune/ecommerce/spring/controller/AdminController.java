@@ -22,8 +22,7 @@ import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.GlobalOffset;
-import org.streamrune.core.types.SagaType;
-import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.queries.access.OwnerOrAdminAccess;
 import org.streamrune.ecommerce.spring.config.PaymentGatewayCircuitBreaker;
 import org.streamrune.ecommerce.spring.config.PaymentGatewaySimulator;
@@ -135,10 +134,13 @@ public class AdminController {
       case STALE_REPLAY_BLOCKED ->
           ResponseEntity.status(HttpStatus.CONFLICT)
               .body(Map.of("outcome", outcome.name(), "message", STALE_REPLAY_MESSAGE));
-      // Nothing ran and the entry is untouched, so the operator tries again later: the bus admits
-      // no more work (ADMISSION_REFUSED), or this replica's code reads the command's aggregate at
-      // an older event schema than one it holds, during a rolling deployment (READER_BEHIND).
-      case ADMISSION_REFUSED, READER_BEHIND ->
+      // Nothing ran and the entry keeps its attempt count, so the operator tries again later: the
+      // bus admits no more work (ADMISSION_REFUSED), this replica's code reads the command's
+      // aggregate at an older event schema than one it holds, during a rolling deployment
+      // (READER_BEHIND), or no command of this replica's release answers to the entry's stored
+      // command name: an entry a newer release stored, or a command class renamed without keeping
+      // its stored name (UNKNOWN_COMMAND_TYPE).
+      case ADMISSION_REFUSED, READER_BEHIND, UNKNOWN_COMMAND_TYPE ->
           ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
               .header("Retry-After", "5")
               .body(Map.of("outcome", outcome.name()));
@@ -305,7 +307,7 @@ public class AdminController {
   public List<String> listFaultedSagas(@RequestParam(defaultValue = "50") int limit) {
     requireAdmin();
     return sagaStore
-        .findByStatus(SagaType.fromClass(OrderFulfillmentState.class), SagaStatus.FAULTED, limit)
+        .findByStatus(OrderFulfillmentSaga.SAGA_TYPE, SagaStatus.FAULTED, limit)
         .stream()
         .map(SagaId::value)
         .toList();

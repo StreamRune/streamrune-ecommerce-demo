@@ -19,6 +19,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.ecommerce.commands.inventory.InventoryDecider;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.domain.inventory.InventoryEvent;
 import org.streamrune.ecommerce.domain.inventory.InventoryState;
@@ -32,7 +33,7 @@ import org.streamrune.ecommerce.domain.payment.PaymentState;
  */
 final class OrderUndoProbe {
 
-  private static final SagaType FULFILLMENT = SagaType.fromClass(OrderFulfillmentState.class);
+  private static final SagaType FULFILLMENT = OrderFulfillmentSaga.SAGA_TYPE;
 
   private final EventStore eventStore;
   private final SagaStore sagaStore;

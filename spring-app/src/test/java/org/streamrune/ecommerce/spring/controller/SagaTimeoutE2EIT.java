@@ -24,7 +24,6 @@ import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.LeaseRole;
 import org.streamrune.core.types.IdempotencyKey;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.domain.common.Money;
@@ -117,9 +116,6 @@ class SagaTimeoutE2EIT extends AbstractIntegrationTest {
     return SagaTimeoutRunner.<OrderFulfillmentState>builder()
         .decider(new OrderFulfillmentSaga(TIMEOUT))
         .sagaStore(sagaStore)
-        // The saga type is the state class: the saga runner stores its rows under it, and the
-        // sweep selects by it.
-        .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
         .commandBus(commandBus)
         .clock(clock)
         // Shares the saga runner's step lock: in this process the claim at a saga's deadline
@@ -147,8 +143,7 @@ class SagaTimeoutE2EIT extends AbstractIntegrationTest {
             OrderFulfillmentStatus.AWAITING_INVENTORY,
             null);
     // RUNNING: the saga is mid-fulfilment (awaiting inventory), not yet in a terminal status.
-    sagaStore.create(
-        sagaId, SagaType.fromClass(OrderFulfillmentState.class), state, SagaStatus.RUNNING);
+    sagaStore.create(sagaId, OrderFulfillmentSaga.SAGA_TYPE, state, SagaStatus.RUNNING);
     return sagaId;
   }
 
@@ -195,10 +190,7 @@ class SagaTimeoutE2EIT extends AbstractIntegrationTest {
     SagaId sagaId = seedAwaitingInventorySaga();
     OrderFulfillmentState saga =
         sagaStore
-            .load(
-                sagaId,
-                SagaType.fromClass(OrderFulfillmentState.class),
-                OrderFulfillmentState.class)
+            .load(sagaId, OrderFulfillmentSaga.SAGA_TYPE, OrderFulfillmentState.class)
             .orElseThrow()
             .state();
     Instant updatedAt = updatedAt(sagaId);

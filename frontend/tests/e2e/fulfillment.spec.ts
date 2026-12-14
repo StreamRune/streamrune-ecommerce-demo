@@ -21,7 +21,7 @@ import {
 function sagaRow(orderId: string, customerId: string, status: string) {
   return {
     sagaId: `fulfillment-${orderId}`,
-    sagaType: "org.streamrune.ecommerce.commands.saga.OrderFulfillmentState",
+    sagaType: "order-fulfillment",
     status,
     state: JSON.stringify({
       sagaId: `fulfillment-${orderId}`,

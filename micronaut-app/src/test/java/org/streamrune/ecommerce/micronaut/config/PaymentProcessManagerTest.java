@@ -41,7 +41,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
 import org.streamrune.ecommerce.commands.payment.PaymentDecider;
-import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.domain.common.Money;
 import org.streamrune.ecommerce.domain.payment.PaymentCommand;
 import org.streamrune.ecommerce.domain.payment.PaymentEvent;
@@ -77,7 +77,7 @@ class PaymentProcessManagerTest {
   private static final String PAYMENT = "pay-o-1";
   private static final StreamId STREAM = StreamId.of(PaymentState.TYPE, AggregateId.of(PAYMENT));
   private static final SagaId SAGA = SagaId.of("fulfillment-o-1");
-  private static final SagaType SAGA_TYPE = SagaType.fromClass(OrderFulfillmentState.class);
+  private static final SagaType SAGA_TYPE = OrderFulfillmentSaga.SAGA_TYPE;
 
   private final PaymentStreams store = new PaymentStreams();
   private final ScriptedBus bus = new ScriptedBus(store);
@@ -335,7 +335,7 @@ class PaymentProcessManagerTest {
     assertThat(context.correlationId())
         .as("one fulfillment, one correlation id")
         .isEqualTo(initiated.metadata().correlationId())
-        .isEqualTo(CorrelationId.of("streamrune:saga:fulfillment-o-1"));
+        .isEqualTo(CorrelationId.of("streamrune:saga:order-fulfillment:fulfillment-o-1"));
     assertThat(context.userId()).as("no user issued this command").isNull();
     assertThat(context.authority()).isNull();
     assertThat(context.baggage()).isEmpty();
@@ -458,7 +458,7 @@ class PaymentProcessManagerTest {
       EventEnvelope initiated =
           real.stored(
               SagaEnvelopes.causedBy(
-                  OrderFulfillmentState.class, SAGA, STREAM, paymentInitiated(PAYMENT)));
+                  OrderFulfillmentSaga.SAGA_TYPE, SAGA, STREAM, paymentInitiated(PAYMENT)));
       real.store().refuseNextAppend();
 
       assertThatThrownBy(() -> realManager.onEvents(List.of(initiated)))
@@ -478,7 +478,7 @@ class PaymentProcessManagerTest {
       assertThat(captured.causationId())
           .isEqualTo(CausationId.of(initiated.metadata().eventId().value()));
       assertThat(captured.correlationId())
-          .isEqualTo(CorrelationId.of("streamrune:saga:fulfillment-o-1"));
+          .isEqualTo(CorrelationId.of("streamrune:saga:order-fulfillment:fulfillment-o-1"));
       assertThat(captured.userId()).isNull();
       assertThat(real.deadLetters().all()).isEmpty();
       assertThat(gateway.charges()).isEqualTo(1);
@@ -544,10 +544,7 @@ class PaymentProcessManagerTest {
 
       assertThat(real.deadLetters().all())
           .singleElement()
-          .satisfies(
-              entry ->
-                  assertThat(entry.commandType())
-                      .isEqualTo(PaymentCommand.CapturePayment.class.getName()));
+          .satisfies(entry -> assertThat(entry.commandType()).isEqualTo("CapturePayment"));
     }
   }
 
@@ -784,7 +781,7 @@ class PaymentProcessManagerTest {
 
     static EventMetadata causedBySagaOf(String paymentId) {
       return SagaEnvelopes.metadataCausedBy(
-          OrderFulfillmentState.class,
+          OrderFulfillmentSaga.SAGA_TYPE,
           SagaId.of("fulfillment-" + paymentId.substring("pay-".length())));
     }
 

@@ -78,7 +78,7 @@ class OrderFulfillmentSagaTest {
   private EventEnvelope causedBySagaOf(
       String orderId, DomainEvent event, AggregateType type, String id) {
     return SagaEnvelopes.causedBy(
-        OrderFulfillmentState.class,
+        OrderFulfillmentSaga.SAGA_TYPE,
         new SagaId("fulfillment-" + orderId),
         StreamId.of(type, new AggregateId(id)),
         event);

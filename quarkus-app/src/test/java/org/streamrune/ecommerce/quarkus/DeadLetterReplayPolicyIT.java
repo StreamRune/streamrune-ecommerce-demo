@@ -37,7 +37,6 @@ import org.streamrune.core.types.IdempotencyKey;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
-import org.streamrune.ecommerce.domain.inventory.InventoryCommand;
 import org.streamrune.ecommerce.domain.inventory.InventoryEvent;
 import org.streamrune.ecommerce.domain.inventory.InventoryState;
 import org.streamrune.runtime.DeadLetterRetryRunner;
@@ -212,7 +211,7 @@ class DeadLetterReplayPolicyIT {
     deadLetterQueue.publish(
         new DeadLetterPublishRequest(
             "{\"productId\":\"" + pid + "\",\"quantityChange\":5,\"reason\":\"restock\"}",
-            InventoryCommand.AdjustInventory.class.getName(),
+            "AdjustInventory",
             commandId,
             StreamId.of(InventoryState.TYPE, AggregateId.of(pid)),
             IllegalStateException.class.getName(),
@@ -250,7 +249,7 @@ class DeadLetterReplayPolicyIT {
     deadLetterQueue.publish(
         new DeadLetterPublishRequest(
             "{\"productId\":\"" + pid + "\",\"quantityChange\":5,\"reason\":\"restock\"}",
-            InventoryCommand.AdjustInventory.class.getName(),
+            "AdjustInventory",
             commandId,
             StreamId.of(InventoryState.TYPE, AggregateId.of(pid)),
             IllegalStateException.class.getName(),
@@ -275,6 +274,45 @@ class DeadLetterReplayPolicyIT {
 
     retry(commandId, false, "ops-1").statusCode(200).body("outcome", equalTo("REPLAYED"));
     assertThat(inventoryAdjustments(pid)).isOne();
+  }
+
+  /**
+   * An entry stored under a command name no command of this release answers to — one a newer
+   * release stored, or one of a command class renamed without keeping its stored name — is not
+   * replayed ({@code UNKNOWN_COMMAND_TYPE}): the endpoint answers {@code 503} with {@code
+   * Retry-After}, nothing runs, and the entry keeps its attempt count, so it waits for a release
+   * that answers to the name. Forcing the replay changes nothing.
+   */
+  @Test
+  void aReplayOfAnEntryUnderACommandNameNoCommandAnswersTo_is503_andCountsNoAttempt()
+      throws Exception {
+    String pid = createProduct();
+    CommandId commandId = CommandId.of(UUID.randomUUID().toString());
+    deadLetterQueue.publish(
+        new DeadLetterPublishRequest(
+            "{\"productId\":\"" + pid + "\",\"quantityChange\":5,\"reason\":\"restock\"}",
+            "RestockInventory",
+            commandId,
+            StreamId.of(InventoryState.TYPE, AggregateId.of(pid)),
+            IllegalStateException.class.getName(),
+            "transient downstream failure",
+            3,
+            Instant.now(),
+            CorrelationId.of("corr-" + UUID.randomUUID()),
+            UserId.of("admin-1"),
+            null,
+            IdempotencyKey.scopedTo("admin-1", UUID.randomUUID().toString())));
+    for (boolean force : new boolean[] {false, true}) {
+      retry(commandId, force, "ops-1")
+          .statusCode(503)
+          .header("Retry-After", equalTo("5"))
+          .body("outcome", equalTo("UNKNOWN_COMMAND_TYPE"));
+    }
+
+    var entry = deadLetterQueue.find(commandId);
+    assertThat(entry).as("the entry stays for a release that answers to its name").isPresent();
+    assertThat(entry.get().dlqAttempts()).as("the refusal is not counted").isZero();
+    assertThat(inventoryAdjustments(pid)).isZero();
   }
 
   @Test

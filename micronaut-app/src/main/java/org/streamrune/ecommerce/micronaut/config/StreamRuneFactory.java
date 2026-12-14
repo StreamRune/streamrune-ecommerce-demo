@@ -34,7 +34,6 @@ import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.AggregateId;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.crypto.postgres.PostgresCryptoEngine;
@@ -547,16 +546,18 @@ public class StreamRuneFactory {
 
   /**
    * Overrides the framework's {@code @Secondary} {@link DeadLetterRetryRunner} with the demo's own
-   * retry policy (5 attempts, 60 s initial backoff). It registers the same five sealed command
-   * roots the decider registrations above route, so a dead-lettered command of any aggregate
-   * resolves: a dead-letter entry names the CONCRETE command class, and {@code registerCommand}
-   * expands a sealed root into every command it permits. In a GraalVM native image that expansion
-   * reads {@code getPermittedSubclasses()}, which the image answers only for a root registered for
-   * reflection: the roots are {@code {"type": ...}} entries in {@code
+   * retry policy (5 attempts, 60 s initial backoff). A dead-letter entry stores the command's name,
+   * {@code ShipOrder} or {@code ReserveStock}, and the runner reads it back through the registry of
+   * the framework's {@link org.streamrune.runtime.VirtualThreadCommandBus} it replays on: the names
+   * the bus derives from the five sealed command roots of the decider registrations above, one per
+   * concrete command, the simple class name by default. An entry under a name no command answers to
+   * stays in the queue, counts no attempt and is reported ({@code
+   * streamrune.dlq.unknown_command_type}). In a GraalVM native image the bus reads {@code
+   * getPermittedSubclasses()} of every root when it is built, which the image answers only for a
+   * root registered for reflection: the roots are {@code {"type": ...}} entries in {@code
    * META-INF/native-image/org.streamrune.ecommerce/micronaut-app/reachability-metadata.json}
    * (registering their records alone is not enough, and neither is naming the roots in a Micronaut
-   * {@code @TypeHint}). A root the image cannot expand makes {@code registerCommand} refuse to
-   * start the app instead of registering the root alone.
+   * {@code @TypeHint}). A root the image cannot expand stops the bus from being built.
    *
    * <p>A plain {@code @Singleton} (no {@code @Secondary}) replaces the default: the framework's
    * runner carries {@code @Requires(missingBeans = DeadLetterRetryRunner.class)}, so it is not
@@ -590,7 +591,7 @@ public class StreamRuneFactory {
   @Singleton
   public DeadLetterRetryRunner deadLetterRetryRunner(
       DeadLetterQueue dlq,
-      org.streamrune.core.CommandBus commandBus,
+      org.streamrune.runtime.VirtualThreadCommandBus commandBus,
       PostgresCryptoEngine cryptoEngine,
       StreamRuneMicronautProperties properties,
       @Nullable StreamRuneMetrics metrics,
@@ -599,11 +600,6 @@ public class StreamRuneFactory {
         .deadLetterQueue(dlq)
         .commandBus(commandBus)
         .objectMapper(DeadLetterRetryRunner.createObjectMapper(cryptoEngine))
-        .registerCommand(ProductCommand.class)
-        .registerCommand(OrderCommand.class)
-        .registerCommand(CustomerCommand.class)
-        .registerCommand(PaymentCommand.class)
-        .registerCommand(InventoryCommand.class)
         // The policy of streamrune.dead-letter.*, which the framework builds its command bus with.
         .policy(
             new DeadLetterRetryPolicy(
@@ -713,8 +709,6 @@ public class StreamRuneFactory {
         .decider(orderFulfillmentSaga)
         .sagaStore(sagaStore)
         .commandBus(commandBus)
-        // The saga runner stores its rows under the state class; the sweep selects by it.
-        .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
         .sagaRunner(orderFulfillmentSagaRunner)
         .pollInterval(pollInterval)
         .metrics(metrics != null ? metrics : StreamRuneMetrics.NOOP)

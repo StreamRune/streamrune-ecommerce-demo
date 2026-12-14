@@ -23,12 +23,12 @@ import org.streamrune.ecommerce.domain.product.ProductCommand;
  * Pins what the GraalVM native image needs for the sealed hierarchies. A native image answers
  * {@code Class#getPermittedSubclasses()} only for a sealed type registered for reflection itself;
  * registering its records alone leaves the sealed type reporting no permitted subclasses, and
- * StreamRune's startup walks (the dead-letter runner's {@code
- * registerCommand(InventoryCommand.class)}, the {@code @Encrypted} and authorization checks) then
- * refuse to start the application. On Quarkus the registration has to be a {@code {"type": ...}}
- * entry in the app's {@code reachability-metadata.json}: {@code @RegisterForReflection} on the
- * sealed type writes a legacy entry without permitted subclasses, which the binary does not list.
- * Runs on the JVM, so the rule is checked on every build, not only after a native compile.
+ * StreamRune's startup walks (the command names the command bus derives when it is built, the
+ * {@code @Encrypted} and authorization checks) then refuse to start the application. On Quarkus the
+ * registration has to be a {@code {"type": ...}} entry in the app's {@code
+ * reachability-metadata.json}: {@code @RegisterForReflection} on the sealed type writes a legacy
+ * entry without permitted subclasses, which the binary does not list. Runs on the JVM, so the rule
+ * is checked on every build, not only after a native compile.
  */
 class EcommerceDomainReflectionConfigTest {
 

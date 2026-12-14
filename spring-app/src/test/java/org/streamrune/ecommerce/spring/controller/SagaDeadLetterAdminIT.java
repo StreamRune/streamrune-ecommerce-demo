@@ -28,6 +28,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.domain.common.Money;
 import org.streamrune.ecommerce.domain.inventory.InventoryEvent;
@@ -78,8 +79,7 @@ class SagaDeadLetterAdminIT extends AbstractIntegrationTest {
             List.of(),
             OrderFulfillmentStatus.AWAITING_INVENTORY,
             null);
-    sagaStore.create(
-        sagaId, SagaType.fromClass(OrderFulfillmentState.class), state, SagaStatus.FAULTED);
+    sagaStore.create(sagaId, OrderFulfillmentSaga.SAGA_TYPE, state, SagaStatus.FAULTED);
     return sagaId;
   }
 
@@ -106,7 +106,7 @@ class SagaDeadLetterAdminIT extends AbstractIntegrationTest {
                     Version.initial().next(),
                     TestEventTypes.simpleName(InventoryEvent.StockReserved.class),
                     event,
-                    SagaEnvelopes.metadataCausedBy(OrderFulfillmentState.class, sagaId))),
+                    SagaEnvelopes.metadataCausedBy(OrderFulfillmentSaga.SAGA_TYPE, sagaId))),
             Version.initial());
     return result.globalOffsets().getFirst();
   }
@@ -114,7 +114,7 @@ class SagaDeadLetterAdminIT extends AbstractIntegrationTest {
   /** Loads the order-fulfillment saga row through the type-scoped read. */
   private LoadedSaga<OrderFulfillmentState> loadSaga(SagaId sagaId) {
     return sagaStore
-        .load(sagaId, SagaType.fromClass(OrderFulfillmentState.class), OrderFulfillmentState.class)
+        .load(sagaId, OrderFulfillmentSaga.SAGA_TYPE, OrderFulfillmentState.class)
         .orElseThrow();
   }
 
@@ -132,7 +132,7 @@ class SagaDeadLetterAdminIT extends AbstractIntegrationTest {
     sagaDeadLetterStore.publish(
         new SagaDeadLetterStore.SagaDeadLetterEntry(
             sagaId,
-            SagaType.fromClass(OrderFulfillmentState.class),
+            OrderFulfillmentSaga.SAGA_TYPE,
             eventOffset,
             TestEventTypes.simpleName(InventoryEvent.StockReserved.class),
             "java.lang.RuntimeException",
@@ -518,7 +518,7 @@ class SagaDeadLetterAdminIT extends AbstractIntegrationTest {
    */
   private SagaId seedFaultedCompensation(String orderId) {
     SagaId sagaId = new SagaId("fulfillment-" + orderId);
-    SagaType type = SagaType.fromClass(OrderFulfillmentState.class);
+    SagaType type = OrderFulfillmentSaga.SAGA_TYPE;
     OrderFulfillmentState state =
         new OrderFulfillmentState(
             sagaId,

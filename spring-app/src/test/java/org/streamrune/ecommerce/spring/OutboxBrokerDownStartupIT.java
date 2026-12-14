@@ -75,7 +75,7 @@ class OutboxBrokerDownStartupIT {
    * aggregate locker has a pool of its own.
    */
   private static final String SAGA_PARALLELISM_LINE =
-      "StreamRune: saga type org.streamrune.ecommerce.commands.saga.OrderFulfillmentState"
+      "StreamRune: saga type order-fulfillment"
           + " (subscription 'order-fulfillment-saga'): parallelism 4"
           + " (streamrune.saga.parallelism); its steps hold up to 4 connections at once";
 

@@ -70,7 +70,7 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  */
 class OrderControllerIT extends AbstractIntegrationTest {
 
-  private static final SagaType FULFILLMENT = SagaType.fromClass(OrderFulfillmentState.class);
+  private static final SagaType FULFILLMENT = OrderFulfillmentSaga.SAGA_TYPE;
 
   @Autowired VirtualThreadCommandBus commandBus;
   @Autowired EventStore eventStore;

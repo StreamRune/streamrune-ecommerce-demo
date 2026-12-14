@@ -121,6 +121,14 @@ function DeadLetterCard({ locked }: { locked: boolean }) {
       );
       return true;
     }
+    if (err instanceof ApiError && err.status === 503 && err.reason === "UNKNOWN_COMMAND_TYPE") {
+      // No command of this backend's release answers to the entry's stored command name: an entry
+      // a newer release stored, or a command class renamed without keeping its stored name.
+      toast.error(
+        "No command of this backend's release answers to the entry's command name: the entry keeps its attempt count and is replayed again after its backoff, once a release that knows the name runs it"
+      );
+      return true;
+    }
     if (err instanceof ApiError && err.status === 503) {
       toast.error("The backend is busy and admits no more commands: try again in a few seconds");
       return true;
@@ -194,7 +202,7 @@ function DeadLetterCard({ locked }: { locked: boolean }) {
             <TableBody>
               {entries.map((entry) => (
                 <TableRow key={entry.commandId}>
-                  <TableCell className="text-sm">{entry.commandType.split(/[.$]/).pop()}</TableCell>
+                  <TableCell className="text-sm">{entry.commandType}</TableCell>
                   <TableCell className="text-xs text-muted-foreground max-w-48 truncate">{entry.errorMessage}</TableCell>
                   <TableCell className="text-xs text-muted-foreground tabular-nums">
                     {new Date(entry.firstAttemptAt).toLocaleString()}
@@ -220,7 +228,7 @@ function DeadLetterCard({ locked }: { locked: boolean }) {
         {pending && (
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>Replay or discard {pending.commandType.split(/[.$]/).pop()}?</DialogTitle>
+              <DialogTitle>Replay or discard {pending.commandType}?</DialogTitle>
               <DialogDescription>The backend did not replay this entry.</DialogDescription>
             </DialogHeader>
             <p className="text-sm">{pending.reason}</p>
