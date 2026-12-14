@@ -624,7 +624,9 @@ public record CommandRefusal(Reason reason, String message, String commandId) {
                   + " Wait for the replay, or send it again with the same key; a new key is a new"
                   + " operation.",
               commandId);
-      case AWAITING_OPERATOR ->
+      // The framework may add outcomes in a minor release: one this code does not know waits for
+      // an operator, the answer that never invites a second send of the command.
+      default ->
           new CommandRefusal(
               Reason.AWAITING_OPERATOR,
               "The command failed and is recorded for an operator, who replays or discards it: it"
@@ -991,6 +993,11 @@ public class AdminController {
       case FAILED ->
           ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
               .body(Map.of("outcome", outcome.name()));
+      // The framework may add outcomes in a minor release: one this code does not know is answered
+      // as a failure, 500 with its name, so the operator sees that the replay did not succeed.
+      default ->
+          ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+              .body(Map.of("outcome", outcome.name()));
     };
   }
 
@@ -1301,6 +1308,7 @@ public class AdminController {
 | `UNKNOWN_COMMAND_TYPE` | `503` with `Retry-After: 5` | No command of this backend's release answers to the entry's stored command name: an entry a newer release stored, during a rolling deployment, or one of a command class renamed without keeping its stored name (Step 3c). Nothing ran, and the entry keeps its attempt count: it is replayed again after its backoff, until a backend whose release answers to the name runs it. `?force=true` changes nothing. |
 | `NOT_ROUTED` | `422` with a message | The command bus names the entry's command and routes it to no decider: another command bus of the application, over the same dead-letter queue, dead-lettered it, and the dead-letter runner on that bus replays it. Nothing ran, and the entry keeps its attempt count. A retry here never runs it, so the answer is neither a `503` to try again later nor a `409` that asks for `?force=true`. The demo has one command bus per application, so its runner never answers this. |
 | `FAILED` | `500` | The command failed again; the entry's attempt count went up. |
+| any outcome the framework adds later | `500` with the outcome's name | The `switch` ends in a `default` branch, because the framework may add outcomes in a minor release; nothing is assumed about what an unknown outcome did. |
 
 Without `force` the endpoint refuses exactly what the schedule leaves alone, so a plain click is never the second execution the policy of Step 3 prevents. A keyed, fresh entry the endpoint replays at once, as the schedule would on its next poll.
 
