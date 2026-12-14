@@ -31,8 +31,9 @@ import org.streamrune.test.StoredNamesAssertion;
  * first and names the line that keeps the stored name.
  *
  * <p>The names are committed in {@code src/test/resources/stored-names.txt}. The command bus is the
- * one {@link StreamRuneConfig#commandBus} builds, with the registrations and names of the running
- * application; its stores are not used, because naming a command reads nothing.
+ * one {@link StreamRuneConfig#commandBus} builds, the bean method of the running application, with
+ * its registrations and any names given to its builder; its stores are not used, because naming a
+ * command reads nothing.
  */
 class StoredNamesTest {
 
@@ -45,7 +46,8 @@ class StoredNamesTest {
     StreamRuneProperties properties =
         new Binder(new MapConfigurationPropertySource(Map.of()))
             .bindOrCreate("streamrune", StreamRuneProperties.class);
-    VirtualThreadCommandBus commandBus =
+    OrderFulfillmentSaga saga = new OrderFulfillmentSaga();
+    try (VirtualThreadCommandBus commandBus =
         config.commandBus(
             mock(EventStore.class),
             eventTypes,
@@ -59,14 +61,13 @@ class StoredNamesTest {
             mock(AggregateLocker.class),
             properties,
             StreamRuneTracing.NOOP,
-            Duration.ZERO);
-    OrderFulfillmentSaga saga = new OrderFulfillmentSaga();
-
-    StoredNamesAssertion.of(NAMES)
-        .commands(commandBus.commandTypes())
-        .events(eventTypes)
-        .sagas(List.of(saga))
-        .timeoutDeciders(List.of(saga))
-        .assertMatches();
+            Duration.ZERO)) {
+      StoredNamesAssertion.of(NAMES)
+          .commands(commandBus.commandTypes())
+          .events(eventTypes)
+          .sagas(List.of(saga))
+          .timeoutDeciders(List.of(saga))
+          .assertMatches();
+    }
   }
 }

@@ -1,0 +1,7 @@
+# The names this service stores data under, one per line: the command name (the command inbox) and
+# the event and snapshot state names (event_stream, snapshot_store). StoredNamesIT compares them
+# with the running service: a rename that would change a stored name fails it, with the line that
+# keeps the name.
+command RecordNotification
+event NotificationRecorded
+state NotificationState

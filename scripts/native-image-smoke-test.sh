@@ -217,10 +217,11 @@ dlq_sealed_root_replay_smoke() {
   # framework refuses such a root at startup. This proves the expansion in the binary: dead-letter
   # a ReceiveShipment (named only through its root, InventoryCommand), replay it through the admin
   # endpoint, and require the replay to have run — the entry is discarded and the inventory stream
-  # holds the ShipmentReceived event. An unknown name would answer 200 too, but leave the entry in
-  # place with no event. The entry carries an idempotency key, as one
-  # the bus writes for a keyed request does: the inbox deduplicates its replay, so a plain retry
-  # replays it (an unkeyed entry answers 409 until the operator adds ?force=true).
+  # holds the ShipmentReceived event. An unknown name would answer 503 UNKNOWN_COMMAND_TYPE and
+  # leave the entry in place; a root the image cannot walk stops the binary at startup. The entry
+  # carries an idempotency key, as one the bus writes for a keyed request does: the inbox
+  # deduplicates its replay, so a plain retry replays it (an unkeyed entry answers 409 until the
+  # operator adds ?force=true).
   local base="$1"
   local pid="dlq-smoke-$$-$(date +%s)"
   local cid="$pid-cmd"
