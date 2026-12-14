@@ -129,6 +129,14 @@ function DeadLetterCard({ locked }: { locked: boolean }) {
       );
       return true;
     }
+    if (err instanceof ApiError && err.status === 422 && err.reason === "NOT_ROUTED") {
+      // The backend's command bus names the command and routes it to no decider: another command
+      // bus of the application dead-lettered it, and a retry here never runs it.
+      toast.error(
+        "No decider of this backend's command bus handles the entry's command: the dead-letter runner of the command bus that dead-lettered it replays it, and a retry here does not run it"
+      );
+      return true;
+    }
     if (err instanceof ApiError && err.status === 503) {
       toast.error("The backend is busy and admits no more commands: try again in a few seconds");
       return true;

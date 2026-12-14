@@ -57,6 +57,15 @@ public class AdminController {
           + " deduplicated."
           + REMEDY;
 
+  /**
+   * Why an entry is {@code NOT_ROUTED}: the command bus of this backend names the command and no
+   * decider of it handles the command, so a retry here cannot run it.
+   */
+  private static final String NOT_ROUTED_MESSAGE =
+      "No decider of this backend's command bus handles the entry's command: another command bus"
+          + " of the application dead-lettered it, and the dead-letter runner on that bus replays"
+          + " it. A retry here does not run it, with or without ?force=true.";
+
   @Inject CircuitBreakerCommandInterceptor circuitBreaker;
   @Inject PaymentGatewayCircuitBreaker paymentGatewayCircuitBreaker;
   @Inject PaymentGatewaySimulator paymentGateway;
@@ -115,6 +124,14 @@ public class AdminController {
       auditOperatorDecision("DLQ_FORCED_REPLAY", entry.get());
     }
     var outcome = deadLetterRetryRunner.retry(commandId, force);
+    return retryAnswer(outcome);
+  }
+
+  /**
+   * The answer to a retry: its outcome, with the reason when the operator has to decide or cannot
+   * replay the entry here.
+   */
+  static HttpResponse<Map<String, String>> retryAnswer(DeadLetterRetryRunner.RetryOutcome outcome) {
     return switch (outcome) {
       case REPLAYED -> HttpResponse.ok(Map.of("outcome", outcome.name()));
       case NOT_FOUND -> HttpResponse.notFound();
@@ -134,6 +151,13 @@ public class AdminController {
           HttpResponse.<Map<String, String>>status(HttpStatus.SERVICE_UNAVAILABLE)
               .header("Retry-After", "5")
               .body(Map.of("outcome", outcome.name()));
+      // The command bus names the command and routes it to no decider: another bus of the
+      // application dead-lettered it, and a retry here never runs it, so the answer is not a 503
+      // to retry later, and not a 409, which asks the operator for a forced replay that cannot
+      // help either (NOT_ROUTED). Nothing ran and the entry keeps its attempt count.
+      case NOT_ROUTED ->
+          HttpResponse.<Map<String, String>>status(HttpStatus.UNPROCESSABLE_ENTITY)
+              .body(Map.of("outcome", outcome.name(), "message", NOT_ROUTED_MESSAGE));
       case FAILED ->
           HttpResponse.<Map<String, String>>status(HttpStatus.INTERNAL_SERVER_ERROR)
               .body(Map.of("outcome", outcome.name()));

@@ -183,6 +183,21 @@ test.describe("Admin page — dead-letter Retry", () => {
     expect(sent).toHaveLength(1);
   });
 
+  test("a 422 NOT_ROUTED says another command bus replays the entry", async ({ page }) => {
+    const sent = await deadLetterRetries(page, (route) =>
+      json(route, 422, {
+        outcome: "NOT_ROUTED",
+        message: "No decider of this backend's command bus handles the entry's command",
+      })
+    );
+    await page.goto("/admin");
+    await page.getByRole("button", { name: "Retry" }).click();
+
+    await expect(page.getByText(/No decider of this backend's command bus handles/)).toBeVisible();
+    await expect(page.getByRole("dialog")).toBeHidden();
+    expect(sent).toHaveLength(1);
+  });
+
   test("a 404 says the entry is gone", async ({ page }) => {
     await deadLetterRetries(page, (route) => route.fulfill({ status: 404, body: "" }));
 

@@ -66,7 +66,7 @@ class StoredNamesTest {
           .commands(commandBus.commandTypes())
           .events(eventTypes)
           .sagas(List.of(saga))
-          .timeoutDeciders(List.of(saga))
+          .sagaDeciders(List.of(saga))
           .assertMatches();
     }
   }

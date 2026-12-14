@@ -27,7 +27,7 @@ class StoredNamesTest {
     StoredNamesAssertion.of(NAMES)
         .events(new StreamRuneProducer().eventTypeRegistry())
         .sagas(List.of(saga))
-        .timeoutDeciders(List.of(saga))
+        .sagaDeciders(List.of(saga))
         .assertMatches();
   }
 }
