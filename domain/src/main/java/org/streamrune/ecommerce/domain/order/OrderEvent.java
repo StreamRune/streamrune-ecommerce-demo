@@ -20,12 +20,28 @@ public sealed interface OrderEvent extends DomainEvent {
   record OrderDelivered(String orderId) implements OrderEvent {}
 
   /**
-   * {@code lines} are the order's lines, empty for an id nobody placed: the undo of a cancellation
-   * acts on the stock reserved for each line.
+   * The order is cancelled: the business fact, once per order. {@code lines} are the order's lines,
+   * empty for an id nobody placed: the undo of a cancellation acts on the stock reserved for each
+   * line.
    */
   record OrderCancelled(String orderId, String reason, List<OrderLine> lines)
       implements OrderEvent {
     public OrderCancelled {
+      lines = lines == null ? List.of() : List.copyOf(lines);
+    }
+  }
+
+  /**
+   * A cancellation of an order that is already cancelled. It changes nothing about the order: the
+   * order stays cancelled, with the reason of its {@link OrderCancelled}, and the event is neither
+   * published nor shown. It runs the undo of the order's money and stock once more, as {@link
+   * OrderCancelled} does: a reservation stored after the earlier undo ran (the fulfillment saga's
+   * {@code ReserveStock} in flight while the order was cancelled) is released by this one. {@code
+   * lines} are the order's lines.
+   */
+  record OrderCancellationReapplied(String orderId, String reason, List<OrderLine> lines)
+      implements OrderEvent {
+    public OrderCancellationReapplied {
       lines = lines == null ? List.of() : List.copyOf(lines);
     }
   }

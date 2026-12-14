@@ -94,9 +94,11 @@ export interface CustomerView {
   updatedAt: string;
 }
 
-// Domain-specific fulfillment status (OrderFulfillmentStatus on the backend). This is what the
-// saga DETAIL endpoint (`GET /api/saga/fulfillments/{id}`) returns inside `fulfillmentStatus`,
-// serialized straight from the saga's domain state.
+// Domain-specific fulfillment status (OrderFulfillmentStatus on the backend): the step the saga
+// reached through the events it applied. The saga DETAIL endpoint (`GET /api/saga/fulfillments/{id}`)
+// returns it in `fulfillmentStatus`, from the saga's domain state. A compensation started by the
+// deadline applies no event, so a saga compensated at its deadline keeps the step it waited at;
+// the lifecycle `status` next to it says COMPENSATED.
 export type OrderFulfillmentStatus =
   | "AWAITING_PAYMENT"
   | "AWAITING_INVENTORY"
@@ -106,12 +108,11 @@ export type OrderFulfillmentStatus =
   | "COMPENSATING"
   | "FAILED";
 
-// Framework saga lifecycle status (SagaStatus on the backend). This is what the saga LIST
-// endpoint (`GET /api/saga/fulfillments`) returns in `status` — it reads the raw `saga_state.status`
-// column, which every saga type (not just order fulfillment) shares, so it uses the framework's
-// lifecycle vocabulary rather than any domain-specific status. COMPENSATED/FAULTED are included
-// for completeness (other saga types / crash-recovery paths can reach them) even though this
-// saga's own `status()` derivation never returns them today.
+// Framework saga lifecycle status (SagaStatus on the backend): the `saga_state.status` column, which
+// every saga type shares, in the framework's lifecycle vocabulary rather than a domain-specific
+// one. The saga LIST endpoint (`GET /api/saga/fulfillments`) and the DETAIL endpoint both return it
+// in `status`. The saga's own `status()` derivation never returns COMPENSATED or FAULTED: the
+// framework writes them, when a compensation ends the saga or a step is quarantined.
 export type SagaLifecycleStatus =
   | "STARTED"
   | "RUNNING"
@@ -140,6 +141,11 @@ export interface OrderFulfillmentState {
   fulfillmentStatus: OrderFulfillmentStatus;
   /** The reason the saga cancels the order with when the inventory refuses a line; null otherwise. */
   cancellationReason: string | null;
+}
+
+/** `GET /api/saga/fulfillments/{id}`: the saga's lifecycle status next to the fields of its state. */
+export interface OrderFulfillmentDetail extends OrderFulfillmentState {
+  status: SagaLifecycleStatus;
 }
 
 /**

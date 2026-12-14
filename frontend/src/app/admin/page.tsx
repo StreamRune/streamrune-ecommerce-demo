@@ -198,24 +198,32 @@ function DeadLetterCard({ locked }: { locked: boolean }) {
         ) : entries.length === 0 ? (
           <p className="text-sm text-muted-foreground px-4 pb-4">No dead letters. All good!</p>
         ) : (
-          <Table>
+          // A fixed layout keeps the table as wide as its card, which is half the page on a large
+          // screen: the command name wraps, its error is cut to one line (the full text is the
+          // cell's title), the time wraps, and the Retry column keeps its width.
+          <Table className="table-fixed">
             <TableHeader>
               <TableRow>
-                <TableHead>Type</TableHead>
-                <TableHead>Error</TableHead>
-                <TableHead>Timestamp</TableHead>
-                <TableHead className="w-20" />
+                <TableHead>Command</TableHead>
+                <TableHead className="w-28 whitespace-normal">First attempt</TableHead>
+                <TableHead className="w-24">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {entries.map((entry) => (
                 <TableRow key={entry.commandId}>
-                  <TableCell className="text-sm">{entry.commandType}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground max-w-48 truncate">{entry.errorMessage}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground tabular-nums">
+                  <TableCell className="whitespace-normal">
+                    <div className="text-sm break-words">{entry.commandType}</div>
+                    <div className="text-xs text-muted-foreground truncate" title={entry.errorMessage}>
+                      {entry.errorMessage}
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground tabular-nums whitespace-normal">
                     {new Date(entry.firstAttemptAt).toLocaleString()}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="text-right">
                     <Button
                       variant="outline"
                       size="xs"

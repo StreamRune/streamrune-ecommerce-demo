@@ -678,6 +678,8 @@ curl -X POST http://localhost:8080/api/products \
   -d '{"productId":"p-1","name":"Widget","description":"A fine widget","category":"Gadgets","price":29.99}'
 ```
 
+The request's `price` is a plain amount: the controller makes it a `Money` in US dollars, the one currency of the catalogue, so a request names no currency. The reads of chapter 5 return the price as the `Money` the events carry, `{"amount": 29.99, "currency": "USD"}`.
+
 A `200 OK` response with an empty body means the command was accepted, the `ProductDecider` ran, a `ProductCreated` event was emitted, and the event was appended to the PostgreSQL event store.
 
 Confirm the event was persisted:

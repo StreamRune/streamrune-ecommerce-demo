@@ -7,10 +7,10 @@ import jakarta.ws.rs.core.Response;
 import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
-import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentDetail;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.projections.access.FulfillmentSagaRows;
@@ -58,9 +58,11 @@ public class SagaController {
   }
 
   /**
-   * One saga. {@code 404} is the answer for a saga that does not exist to a caller who may read it:
-   * an {@code ADMIN}, or the customer of the order the id names. A customer gets {@code 403} for
-   * the saga of an order that is not theirs or has no read-model row, as for the order itself.
+   * One saga: its lifecycle {@code status} and the fields of its state ({@link
+   * OrderFulfillmentDetail}). {@code 404} is the answer for a saga that does not exist to a caller
+   * who may read it: an {@code ADMIN}, or the customer of the order the id names. A customer gets
+   * {@code 403} for the saga of an order that is not theirs or has no read-model row, as for the
+   * order itself.
    */
   @GET
   @Path("/{id}")
@@ -68,8 +70,8 @@ public class SagaController {
     queries.requireFulfillmentAccess(RequestCaller.of(requestContext), id);
     return sagaStore
         .load(new SagaId(id), FULFILLMENT, OrderFulfillmentState.class)
-        .map(LoadedSaga::state)
-        .map(state -> Response.ok(state).build())
+        .map(OrderFulfillmentDetail::of)
+        .map(detail -> Response.ok(detail).build())
         .orElse(Response.status(Response.Status.NOT_FOUND).build());
   }
 

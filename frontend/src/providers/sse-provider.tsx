@@ -66,6 +66,11 @@ function invalidationKeysFor(eventType: string): string[][] {
     // The saga starts with OrderPlaced and ends with OrderConfirmed or OrderCancelled.
     keys.push(["fulfillment"]);
   }
+  if (eventType === "OrderCancellationReapplied") {
+    // A cancellation of an order already cancelled leaves the order's row as it is. When the saga's
+    // compensation sent it, the saga's row is finishing its compensation.
+    keys.push(["fulfillment"]);
+  }
   if (
     [
       "CustomerRegistered",

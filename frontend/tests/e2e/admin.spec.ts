@@ -264,3 +264,37 @@ test.describe("Admin page — dead-letter Retry", () => {
     expect(retried).toEqual([RETRY]);
   });
 });
+
+test.describe("Admin page — dead-letter table layout", () => {
+  test("at 1024 pixels the table fits its card and the Retry button is in view", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    const long = {
+      ...ENTRY,
+      commandType: "ReceiveShipmentForAWarehouseWithAVeryLongName",
+      errorMessage:
+        "org.streamrune.core.EventStoreException: the store refused the append of a command whose message is long",
+    };
+    await mockBackendRoutes(page);
+    await page.route(`${BACKEND_URL}/api/admin/dead-letters`, (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([long]) })
+    );
+    await actAs(page, "ADMIN");
+
+    await page.goto("/admin");
+    const card = page.locator('[data-slot="card"]', {
+      has: page.getByText(/Dead Letter Queue/),
+    });
+    const retry = card.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible();
+
+    const table = card.locator('[data-slot="table-container"]');
+    const overflow = await table.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow, "the table scrolls sideways inside its card").toBeLessThanOrEqual(0);
+    const cardBox = await card.boundingBox();
+    const retryBox = await retry.boundingBox();
+    expect(cardBox).not.toBeNull();
+    expect(retryBox).not.toBeNull();
+    expect(retryBox!.x + retryBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width);
+    await expect(card.getByText(long.errorMessage)).toHaveAttribute("title", long.errorMessage);
+  });
+});

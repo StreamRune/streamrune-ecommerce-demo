@@ -15,6 +15,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.ecommerce.domain.common.Money;
 import org.streamrune.ecommerce.domain.customer.CustomerCommand;
+import org.streamrune.ecommerce.domain.customer.CustomerState;
 import org.streamrune.ecommerce.domain.inventory.InventoryCommand;
 import org.streamrune.ecommerce.domain.inventory.InventoryState;
 import org.streamrune.ecommerce.domain.order.OrderCommand;
@@ -25,11 +26,12 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * Seeds the demo data at startup: three products, their opening stock in the inventory, two
  * customers and one order.
  *
- * <p>Seeding is idempotent, one command at a time. A product, a customer and an order are each
- * created by a command its decider refuses when the aggregate already exists, so on a later start
- * those commands are skipped. The opening stock is received only while the product's inventory
- * stream is empty. A start that was interrupted halfway is therefore completed by the next one, and
- * a complete seed is never applied twice.
+ * <p>Seeding is idempotent, one command at a time. A product and an order are each created by a
+ * command its decider refuses when the aggregate already exists, so on a later start those commands
+ * are skipped. A customer is registered, and the opening stock received, only while the customer's
+ * or the product's inventory stream is empty: a seeded customer who was forgotten since is not
+ * registered again. A start that was interrupted halfway is therefore completed by the next one,
+ * and a complete seed is never applied twice.
  *
  * <p>Seeding is switched off in tests with {@code app.seed.enabled} ({@code false} in {@code
  * application-test.yml}), so the seed commands do not race the commands the integration tests send.
@@ -107,11 +109,11 @@ public class SeedDataRunner implements ApplicationEventListener<StartupEvent> {
 
     // Customers (encrypted PII)
     applied +=
-        dispatch(
+        registerCustomer(
             new CustomerCommand.RegisterCustomer(
                 "cust-alice", "Alice Johnson", "alice@example.com", "123 Main St", "+1-555-0101"));
     applied +=
-        dispatch(
+        registerCustomer(
             new CustomerCommand.RegisterCustomer(
                 "cust-bob", "Bob Smith", "bob@example.com", "456 Oak Ave", "+1-555-0102"));
 
@@ -143,6 +145,28 @@ public class SeedDataRunner implements ApplicationEventListener<StartupEvent> {
       LOG.warn("Seed command {} failed: {}", command.getClass().getSimpleName(), e.toString());
       return 0;
     }
+  }
+
+  /**
+   * Registers a seed customer once: only while the customer's stream is empty. A customer who was
+   * registered is refused by the decider, but a forgotten one is not: the decider leaves that
+   * refusal to the key store, which never issues a key for an erased subject again, so the command
+   * would fail at the append. The stream says both, and it outlives the key.
+   */
+  int registerCustomer(CustomerCommand.RegisterCustomer command) {
+    try {
+      StreamId stream = StreamId.of(CustomerState.TYPE, AggregateId.of(command.customerId()));
+      if (!eventStore.load(stream).events().isEmpty()) {
+        LOG.info(
+            "Seed data skipped: the customer's stream exists (registered or forgotten): {}",
+            command.customerId());
+        return 0;
+      }
+    } catch (RuntimeException e) {
+      LOG.warn("Seed customer {} failed: {}", command.customerId(), e.toString());
+      return 0;
+    }
+    return dispatch(command);
   }
 
   /**

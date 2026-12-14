@@ -17,6 +17,10 @@ import org.streamrune.ecommerce.domain.product.ProductEvent;
 /**
  * Curated, PII-safe outbox mapper for the e-commerce demo.
  *
+ * <p>Every published event is a business fact, once: an order's cancellation is its {@code
+ * OrderCancelled}, and {@code OrderCancellationReapplied}, the cancellation of an order already
+ * cancelled, is not published.
+ *
  * <p>ONLY the allowlisted integration events below are published to the broker. All {@code
  * CustomerEvent.*} types, the inventory's reservation events (they name the orders that reserve,
  * release, commit or are refused stock), {@code OrderPlaced} (carries {@code customerId}) and
@@ -54,6 +58,9 @@ public class EcommerceIntegrationEventMapper implements OutboxEventMapper {
                   new OrderCancelledDto(e.orderId(), e.reason()),
                   "OrderCancelled",
                   stream));
+      // A cancellation of an order already cancelled is not a business fact of its own: the
+      // order's one OrderCancelled is published, the repeat is not.
+      case OrderEvent.OrderCancellationReapplied e -> List.of();
 
       // --- Payment outcomes (PaymentInitiated excluded) ---
       case PaymentEvent.PaymentCaptured e ->

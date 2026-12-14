@@ -148,10 +148,11 @@ class PlaceOrderTraceIT extends AbstractIntegrationTest {
   }
 
   /**
-   * A start on a seeded database sends the six creation commands again, and their deciders refuse
-   * them: that is how the seed finds its data there. Each refusal is the domain's answer, not a
-   * failure, so its span keeps the unset status, records no exception and names the rejection by
-   * its type alone (chapter 17, the note "Where does the seed data come from?").
+   * A start on a seeded database sends the four creation commands of the products and the order
+   * again, and their deciders refuse them: that is how the seed finds its data there. The customers
+   * are not sent: the runner finds their streams and sends nothing. Each refusal is the domain's
+   * answer, not a failure, so its span keeps the unset status, records no exception and names the
+   * rejection by its type alone (chapter 17, the note "Where does the seed data come from?").
    */
   @Test
   void theSeedsRefusalsOnASeededDatabaseAreRejectedCommandsNotFailedSpans() {
@@ -176,9 +177,13 @@ class PlaceOrderTraceIT extends AbstractIntegrationTest {
                       "command/CreateProduct",
                       "command/CreateProduct",
                       "command/CreateProduct",
-                      "command/RegisterCustomer",
-                      "command/RegisterCustomer",
                       "command/PlaceOrder");
+              assertThat(recorded.all())
+                  .as("no registration of a seeded customer is sent")
+                  .noneMatch(
+                      s ->
+                          s.getName().equals("command/RegisterCustomer")
+                              && SEED_AGGREGATES.contains(s.getAttributes().get(AGGREGATE_ID)));
               assertThat(rejected)
                   .allSatisfy(
                       span -> {

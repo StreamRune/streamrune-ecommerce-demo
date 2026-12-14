@@ -78,12 +78,17 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
       case OrderCommand.CancelOrder c -> {
         // No requirePlaced here: a cancellation of an id nobody placed is recorded and undoes
         // nothing, and a compensation command the decider refuses ends the saga FAILED instead of
-        // COMPENSATED. A shipped or delivered order is not cancelled. A cancelled order is
-        // cancelled again: every OrderCancelled starts the undo of the order's money and stock,
-        // and a reservation stored after an earlier undo ran is released by the undo of the next
-        // one.
+        // COMPENSATED. A shipped or delivered order is not cancelled. The first cancellation is
+        // the order's OrderCancelled. A cancelled order is accepted again, as
+        // OrderCancellationReapplied: the order stays as it is, and the event runs the undo of the
+        // order's money and stock once more, so a reservation stored after the earlier undo ran
+        // is released.
         if (state.status() == OrderStatus.SHIPPED || state.status() == OrderStatus.DELIVERED) {
           throw new DomainException("Cannot cancel " + state.status() + " orders");
+        }
+        if (state.status() == OrderStatus.CANCELLED) {
+          yield List.of(
+              new OrderEvent.OrderCancellationReapplied(c.orderId(), c.reason(), state.lines()));
         }
         yield List.of(new OrderEvent.OrderCancelled(c.orderId(), c.reason(), state.lines()));
       }
@@ -110,6 +115,7 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
       case OrderEvent.OrderShipped e -> state.withStatus(OrderStatus.SHIPPED);
       case OrderEvent.OrderDelivered e -> state.withStatus(OrderStatus.DELIVERED);
       case OrderEvent.OrderCancelled e -> state.withStatus(OrderStatus.CANCELLED);
+      case OrderEvent.OrderCancellationReapplied e -> state;
     };
   }
 }

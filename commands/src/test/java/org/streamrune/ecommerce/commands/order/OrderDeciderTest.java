@@ -134,11 +134,23 @@ class OrderDeciderTest {
   }
 
   @Test
-  void cancelOrder_cancelled_appendsAnotherCancellation() {
+  void cancelOrder_cancelled_reappliesTheCancellation() {
     fixture
         .given(placed(), new OrderEvent.OrderCancelled("o-1", "first", placed().lines()))
         .when(new OrderCommand.CancelOrder("o-1", "second"))
-        .expectEvents(new OrderEvent.OrderCancelled("o-1", "second", placed().lines()));
+        .expectEvents(new OrderEvent.OrderCancellationReapplied("o-1", "second", placed().lines()));
+  }
+
+  @Test
+  void cancelOrder_reapplied_isReappliedAgainAndTheOrderStaysCancelled() {
+    fixture
+        .given(
+            placed(),
+            new OrderEvent.OrderCancelled("o-1", "first", placed().lines()),
+            new OrderEvent.OrderCancellationReapplied("o-1", "second", placed().lines()))
+        .when(new OrderCommand.CancelOrder("o-1", "third"))
+        .expectEvents(new OrderEvent.OrderCancellationReapplied("o-1", "third", placed().lines()))
+        .expectState(s -> assertThat(s.status()).isEqualTo(OrderStatus.CANCELLED));
   }
 
   @Test

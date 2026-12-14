@@ -29,6 +29,7 @@ event CustomerRegistered
 event DataExportRequested
 event InventoryAdjusted
 event OrderCancelled
+event OrderCancellationReapplied
 event OrderConfirmed
 event OrderDelivered
 event OrderPlaced

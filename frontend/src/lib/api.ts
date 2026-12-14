@@ -14,7 +14,7 @@ import type {
   OutboxEntry,
   PaymentFailureState,
   SagaListEntry,
-  OrderFulfillmentState,
+  OrderFulfillmentDetail,
 } from "./types";
 
 export const API_URL =
@@ -493,7 +493,7 @@ export function fetchSagaList(limit = 50): Promise<SagaListEntry[]> {
   return apiFetch(`/api/saga/fulfillments?limit=${limit}`);
 }
 
-export function fetchSaga(id: string): Promise<OrderFulfillmentState> {
+export function fetchSaga(id: string): Promise<OrderFulfillmentDetail> {
   return apiFetch(`/api/saga/fulfillments/${segment(id)}`);
 }
 

@@ -3,6 +3,8 @@ package org.streamrune.ecommerce.spring.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -155,6 +157,31 @@ class SagaDeadlineUndoE2EIT {
     assertThat(probe().eventTypes(OrderState.TYPE, order)).last().isEqualTo("OrderCancelled");
     assertThat(probe().sagaStatus(order)).isEqualTo(SagaStatus.COMPENSATED);
     assertThat(probe().stockEventsOf(product, order)).isEmpty();
+
+    // The saga's detail says the deadline compensated it: the lifecycle status is the store's,
+    // and the state's fulfillmentStatus is the step it was waiting at, which no event moved on.
+    JsonNode detail = sagaDetail(order);
+    assertThat(detail.path("status").asText()).isEqualTo("COMPENSATED");
+    assertThat(detail.path("fulfillmentStatus").asText()).isEqualTo("AWAITING_PAYMENT");
+    assertThat(detail.path("orderId").asText()).isEqualTo(order);
+  }
+
+  /** {@code GET /api/saga/fulfillments/{id}} of the order's saga, as an {@code ADMIN}. */
+  private JsonNode sagaDetail(String order) throws Exception {
+    int port = Integer.parseInt(context.getEnvironment().getRequiredProperty("local.server.port"));
+    HttpResponse<String> response =
+        http.send(
+            HttpRequest.newBuilder(
+                    URI.create(
+                        "http://localhost:" + port + "/api/saga/fulfillments/fulfillment-" + order))
+                .timeout(Duration.ofSeconds(30))
+                .header("X-User-Role", "ADMIN")
+                .header("X-User-Id", "admin-1")
+                .GET()
+                .build(),
+            HttpResponse.BodyHandlers.ofString());
+    assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+    return new ObjectMapper().readTree(response.body());
   }
 
   @Test

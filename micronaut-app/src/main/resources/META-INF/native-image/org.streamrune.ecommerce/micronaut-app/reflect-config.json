@@ -15,6 +15,7 @@
   {"name": "org.streamrune.ecommerce.domain.order.OrderEvent$OrderShipped", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.ecommerce.domain.order.OrderEvent$OrderDelivered", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.ecommerce.domain.order.OrderEvent$OrderCancelled", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
+  {"name": "org.streamrune.ecommerce.domain.order.OrderEvent$OrderCancellationReapplied", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.ecommerce.domain.order.OrderEvent$OrderLine", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.ecommerce.domain.order.OrderState", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.ecommerce.domain.order.OrderStatus", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
@@ -62,6 +63,7 @@
   {"name": "org.streamrune.ecommerce.domain.inventory.InventoryCommand$AdjustInventory", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
 
   {"name": "org.streamrune.ecommerce.commands.saga.OrderFulfillmentState", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
+  {"name": "org.streamrune.ecommerce.commands.saga.OrderFulfillmentDetail", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.ecommerce.domain.saga.OrderFulfillmentStatus", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
 
   {"name": "org.streamrune.ecommerce.queries.dto.ProductView", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},

@@ -562,6 +562,7 @@ class OwnerOrAdminRestAccessIT {
     state.fieldNames().forEachRemaining(fields::add);
     assertThat(fields)
         .containsExactlyInAnyOrder(
+            "status",
             "sagaId",
             "orderId",
             "customerId",
@@ -575,6 +576,7 @@ class OwnerOrAdminRestAccessIT {
     assertThat(state.get("customerId").asText()).isEqualTo(alice);
     assertThat(state.get("paymentId").asText()).isEqualTo("pay-" + order);
     assertThat(state.get("fulfillmentStatus").asText()).isEqualTo("COMPLETED");
+    assertThat(state.get("status").asText()).isEqualTo("COMPLETED");
     assertThat(get(saga, alice, null).statusCode()).isEqualTo(200);
 
     // An ADMIN reads any saga, the same answer the owner gets, and learns that one does not exist.

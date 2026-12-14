@@ -13,7 +13,7 @@
 
 Every e-commerce system has an `Order`. An order is not just a bag of data — it has a **lifecycle**. It starts as `CREATED` when a customer places it. It becomes `CONFIRMED` once its payment is captured and its stock reserved, which the fulfillment saga of chapter 11 checks and records. It becomes `SHIPPED` when it leaves the warehouse. It becomes `DELIVERED` when a courier hands it over. Until it ships it can be `CANCELLED`.
 
-Each state transition is one-way. An order cannot move backwards from `CONFIRMED` to `CREATED`. An order cannot be shipped before it is confirmed. A shipped or delivered order cannot be cancelled: it is on its way. A cancelled order, on the other hand, may be cancelled again, because every cancellation starts the undo of the order's money and stock (chapter 11), and a reservation stored after an earlier undo ran is released by the next one. These rules are not UI-level validations — they are domain invariants that must be enforced regardless of how a command arrives. The `decide` function is the right place to enforce them.
+Each state transition is one-way. An order cannot move backwards from `CONFIRMED` to `CREATED`. An order cannot be shipped before it is confirmed. A shipped or delivered order cannot be cancelled: it is on its way. A cancelled order, on the other hand, accepts another cancellation: every cancellation starts the undo of the order's money and stock (chapter 11), and a reservation stored after an earlier undo ran is released by the next one. The order is cancelled once, though: the first cancellation records `OrderCancelled`, the business fact the read model shows and chapter 13 publishes, and a later one records `OrderCancellationReapplied`, which changes nothing about the order and only runs the undo again. These rules are not UI-level validations — they are domain invariants that must be enforced regardless of how a command arrives. The `decide` function is the right place to enforce them.
 
 ### The Snapshot Problem
 
@@ -35,7 +35,7 @@ You activate them with a single call in the `CommandBus` builder:
 
 That is the only line you need to write. The rest of this chapter focuses on building the aggregate that benefits from it.
 
-The threshold counts events **per aggregate stream**, not across the whole system. With `everyNEvents(5)`, a snapshot is written once an individual order accumulates five events since its last snapshot. The happy-path lifecycle is only four events (placed, confirmed, shipped, delivered), so a plain happy-path order never reaches the threshold; you need at least one extra event — for example a second cancellation of a cancelled order, which the order accepts. Orders that stop well below the threshold never get a snapshot, and that is fine: the saving only matters for streams that grow long.
+The threshold counts events **per aggregate stream**, not across the whole system. With `everyNEvents(5)`, a snapshot is written once an individual order accumulates five events since its last snapshot. The happy-path lifecycle is only four events (placed, confirmed, shipped, delivered), so a plain happy-path order never reaches the threshold; you need at least one extra event — for example a second cancellation of a cancelled order, which the order accepts and records as `OrderCancellationReapplied`. Orders that stop well below the threshold never get a snapshot, and that is fine: the saving only matters for streams that grow long.
 
 ---
 
@@ -262,12 +262,28 @@ public sealed interface OrderEvent extends DomainEvent {
   record OrderDelivered(String orderId) implements OrderEvent {}
 
   /**
-   * {@code lines} are the order's lines, empty for an id nobody placed: the undo of a cancellation
-   * acts on the stock reserved for each line.
+   * The order is cancelled: the business fact, once per order. {@code lines} are the order's lines,
+   * empty for an id nobody placed: the undo of a cancellation acts on the stock reserved for each
+   * line.
    */
   record OrderCancelled(String orderId, String reason, List<OrderLine> lines)
       implements OrderEvent {
     public OrderCancelled {
+      lines = lines == null ? List.of() : List.copyOf(lines);
+    }
+  }
+
+  /**
+   * A cancellation of an order that is already cancelled. It changes nothing about the order: the
+   * order stays cancelled, with the reason of its {@link OrderCancelled}, and the event is neither
+   * published nor shown. It runs the undo of the order's money and stock once more, as {@link
+   * OrderCancelled} does: a reservation stored after the earlier undo ran (the fulfillment saga's
+   * {@code ReserveStock} in flight while the order was cancelled) is released by this one. {@code
+   * lines} are the order's lines.
+   */
+  record OrderCancellationReapplied(String orderId, String reason, List<OrderLine> lines)
+      implements OrderEvent {
+    public OrderCancellationReapplied {
       lines = lines == null ? List.of() : List.copyOf(lines);
     }
   }
@@ -278,7 +294,7 @@ public sealed interface OrderEvent extends DomainEvent {
 
 `OrderPlaced` includes the computed `total` so any downstream projection can display the order value without re-running the multiplication. Compute in the decider, record in the event.
 
-`OrderShipped` and `OrderCancelled` carry the order's `lines`. Both events start work per line: a shipment commits the stock reserved for each line, and the undo of a cancellation releases it. The decider copies the lines from the order's state into the event, so the code that reacts to the event needs neither a query nor the order's stream. Both events keep a missing `lines` readable as an empty list (a compact constructor, not a rule), and a cancellation of an id nobody placed has no lines.
+`OrderShipped`, `OrderCancelled` and `OrderCancellationReapplied` carry the order's `lines`. They start work per line: a shipment commits the stock reserved for each line, and the undo of a cancellation releases it. `OrderCancellationReapplied` is the cancellation of an order already cancelled: the order's state stays as it is (`evolve` returns it unchanged), and the event exists so that the undo can run once more. The decider copies the lines from the order's state into the event, so the code that reacts to the event needs neither a query nor the order's stream. Each keeps a missing `lines` readable as an empty list (a compact constructor, not a rule), and a cancellation of an id nobody placed has no lines.
 
 ### OrderState
 
@@ -461,11 +477,23 @@ class OrderDeciderTest {
   }
 
   @Test
-  void cancelOrder_cancelled_appendsAnotherCancellation() {
+  void cancelOrder_cancelled_reappliesTheCancellation() {
     fixture
         .given(placed(), new OrderEvent.OrderCancelled("o-1", "first", placed().lines()))
         .when(new OrderCommand.CancelOrder("o-1", "second"))
-        .expectEvents(new OrderEvent.OrderCancelled("o-1", "second", placed().lines()));
+        .expectEvents(new OrderEvent.OrderCancellationReapplied("o-1", "second", placed().lines()));
+  }
+
+  @Test
+  void cancelOrder_reapplied_isReappliedAgainAndTheOrderStaysCancelled() {
+    fixture
+        .given(
+            placed(),
+            new OrderEvent.OrderCancelled("o-1", "first", placed().lines()),
+            new OrderEvent.OrderCancellationReapplied("o-1", "second", placed().lines()))
+        .when(new OrderCommand.CancelOrder("o-1", "third"))
+        .expectEvents(new OrderEvent.OrderCancellationReapplied("o-1", "third", placed().lines()))
+        .expectState(s -> assertThat(s.status()).isEqualTo(OrderStatus.CANCELLED));
   }
 
   @Test
@@ -684,12 +712,17 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
       case OrderCommand.CancelOrder c -> {
         // No requirePlaced here: a cancellation of an id nobody placed is recorded and undoes
         // nothing, and a compensation command the decider refuses ends the saga FAILED instead of
-        // COMPENSATED. A shipped or delivered order is not cancelled. A cancelled order is
-        // cancelled again: every OrderCancelled starts the undo of the order's money and stock,
-        // and a reservation stored after an earlier undo ran is released by the undo of the next
-        // one.
+        // COMPENSATED. A shipped or delivered order is not cancelled. The first cancellation is
+        // the order's OrderCancelled. A cancelled order is accepted again, as
+        // OrderCancellationReapplied: the order stays as it is, and the event runs the undo of the
+        // order's money and stock once more, so a reservation stored after the earlier undo ran
+        // is released.
         if (state.status() == OrderStatus.SHIPPED || state.status() == OrderStatus.DELIVERED) {
           throw new DomainException("Cannot cancel " + state.status() + " orders");
+        }
+        if (state.status() == OrderStatus.CANCELLED) {
+          yield List.of(
+              new OrderEvent.OrderCancellationReapplied(c.orderId(), c.reason(), state.lines()));
         }
         yield List.of(new OrderEvent.OrderCancelled(c.orderId(), c.reason(), state.lines()));
       }
@@ -716,6 +749,7 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
       case OrderEvent.OrderShipped e -> state.withStatus(OrderStatus.SHIPPED);
       case OrderEvent.OrderDelivered e -> state.withStatus(OrderStatus.DELIVERED);
       case OrderEvent.OrderCancelled e -> state.withStatus(OrderStatus.CANCELLED);
+      case OrderEvent.OrderCancellationReapplied e -> state;
     };
   }
 }
@@ -723,7 +757,7 @@ public class OrderDecider implements Decider<OrderCommand, OrderState, OrderEven
 
 `guard` runs before `decide`, on every command the bus executes. It refuses `ConfirmOrder` unless the command is a saga's: `StreamRuneContext.isSagaDispatch()` is `true` only while a saga dispatches a command, on every attempt of its step, and `false` for a request, a process manager or a test that calls the bus. The refusal is an `AuthorizationException`. It extends `DomainException`, so the `GlobalExceptionHandler` of chapter 1 answers it with `400` until Chapter 9 gives it a handler of its own that answers `403`. The decider stays pure: `decide` and `evolve` read nothing but the command, the state and the event.
 
-The `decide` cases enforce the state machine: each case checks `state.status()` before accepting the command. `PlaceOrder` checks `state.orderId()` instead, the same creation guard as `CreateProduct` (chapter 2) and `RegisterCustomer` (chapter 6): an order id is placed once. Here the guard protects more than the data, because `evolve` for `OrderPlaced` builds a fresh state in `CREATED` — without it, a second `PlaceOrder` for a shipped order would put it back at the start of its lifecycle with other lines and another total. `requirePlaced` is the other half of that guard: the empty state of an id nobody placed reads `CREATED`, so `ConfirmOrder` would pass the status check and open a stream for an order that does not exist. Confirming, shipping and delivering such an id are refused with `Order not found`. `CancelOrder` is deliberately left out of `requirePlaced`: in Chapter 11 it becomes the last step of the fulfillment saga's compensation, and a compensation command the decider refuses ends the saga `FAILED` instead of `COMPENSATED`, so a cancellation of an id nobody placed is recorded (with no lines) and undoes nothing. A shipped or delivered order is the one thing it refuses (`Cannot cancel SHIPPED orders`), and a cancelled order is cancelled again. For the same reason `PlaceOrder` also refuses an id whose stream already says `CANCELLED`: an id cancelled before anybody placed it is not placed afterwards. The `evolve` cases are simpler — they update state unconditionally because a stored event is already a fact; the validity check happened before it was written.
+The `decide` cases enforce the state machine: each case checks `state.status()` before accepting the command. `PlaceOrder` checks `state.orderId()` instead, the same creation guard as `CreateProduct` (chapter 2) and `RegisterCustomer` (chapter 6): an order id is placed once. Here the guard protects more than the data, because `evolve` for `OrderPlaced` builds a fresh state in `CREATED` — without it, a second `PlaceOrder` for a shipped order would put it back at the start of its lifecycle with other lines and another total. `requirePlaced` is the other half of that guard: the empty state of an id nobody placed reads `CREATED`, so `ConfirmOrder` would pass the status check and open a stream for an order that does not exist. Confirming, shipping and delivering such an id are refused with `Order not found`. `CancelOrder` is deliberately left out of `requirePlaced`: in Chapter 11 it becomes the last step of the fulfillment saga's compensation, and a compensation command the decider refuses ends the saga `FAILED` instead of `COMPENSATED`, so a cancellation of an id nobody placed is recorded (with no lines) and undoes nothing. A shipped or delivered order is the one thing it refuses (`Cannot cancel SHIPPED orders`), and a cancelled order is accepted again as `OrderCancellationReapplied`. For the same reason `PlaceOrder` also refuses an id whose stream already says `CANCELLED`: an id cancelled before anybody placed it is not placed afterwards. The `evolve` cases are simpler — they update state unconditionally because a stored event is already a fact; the validity check happened before it was written.
 
 Run the tests again:
 
@@ -822,7 +856,7 @@ Just as you did for products (chapter 2) and customers (chapter 6, Step 5), regi
 .registerSealed(org.streamrune.ecommerce.domain.order.OrderEvent.class)
 ```
 
-The call registers the five records of the sealed `OrderEvent` interface under their simple names, `OrderPlaced` to `OrderCancelled`; `OrderEvent.OrderLine` is a record nested in the interface that does not implement it, so it is not an event and is not registered. The listing names the interface by its full name, as for products and customers, so no import is needed.
+The call registers the six records of the sealed `OrderEvent` interface under their simple names, `OrderPlaced` to `OrderCancellationReapplied`; `OrderEvent.OrderLine` is a record nested in the interface that does not implement it, so it is not an event and is not registered. The listing names the interface by its full name, as for products and customers, so no import is needed.
 
 Snapshots need one more registration. The event store saves a snapshot under the name the registry gives the state class, the name passed to `registerState` (here `ProductState`, `OrderState`, `CustomerState`), and refuses to write one for a state class that has no registered name. The command still succeeds and its events stay committed, but no snapshot is stored: the bus logs `Snapshot save failed after commit` with an `UnregisteredEventClassException` ("No state type name is registered for ...: register the class in the EventTypeRegistry ... before it is stored"), and every later snapshot attempt fails the same way. Register each aggregate state in the same builder:
 
@@ -1292,6 +1326,8 @@ public class OrderProjection extends BaseProjection {
               updateStatus(e.orderId(), OrderStatus.DELIVERED, envelope.metadata().timestamp());
           case OrderEvent.OrderCancelled e ->
               updateStatus(e.orderId(), OrderStatus.CANCELLED, envelope.metadata().timestamp());
+          // A cancellation of an order already cancelled changes nothing the view shows.
+          case OrderEvent.OrderCancellationReapplied e -> {}
         }
       }
     }
@@ -1897,7 +1933,7 @@ The JSON `\n` puts a line feed into the product id. The response is `400 Bad Req
 
 **Trigger snapshot creation:**
 
-The threshold is counted **per order stream**, so to see a snapshot you have to drive a single order to five events. The happy-path lifecycle produces only four events (placed, confirmed, shipped, delivered), so it does **not** cross the `everyNEvents(5)` threshold on its own, and a shipped order cannot be cancelled. A cancelled order, however, may be cancelled again: every cancellation is recorded. Place a fresh order and cancel it four times, which gives it five events:
+The threshold is counted **per order stream**, so to see a snapshot you have to drive a single order to five events. The happy-path lifecycle produces only four events (placed, confirmed, shipped, delivered), so it does **not** cross the `everyNEvents(5)` threshold on its own, and a shipped order cannot be cancelled. A cancelled order, however, accepts another cancellation, recorded as `OrderCancellationReapplied`. Place a fresh order and cancel it four times, which gives it five events, `OrderPlaced`, `OrderCancelled` and three `OrderCancellationReapplied`:
 
 ```bash
 curl -X POST http://localhost:8080/api/orders \

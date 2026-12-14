@@ -26,7 +26,16 @@ export function getAggregateBadgeClass(eventType: string): string {
   if (["ProductCreated", "PriceUpdated", "ProductDiscontinued"].includes(eventType)) {
     return "bg-purple-500/10 text-purple-400 border-purple-500/20";
   }
-  if (["OrderPlaced", "OrderConfirmed", "OrderShipped", "OrderDelivered", "OrderCancelled"].includes(eventType)) {
+  if (
+    [
+      "OrderPlaced",
+      "OrderConfirmed",
+      "OrderShipped",
+      "OrderDelivered",
+      "OrderCancelled",
+      "OrderCancellationReapplied",
+    ].includes(eventType)
+  ) {
     return "bg-blue-500/10 text-blue-400 border-blue-500/20";
   }
   if (["CustomerRegistered", "ProfileUpdated", "DataExportRequested", "CustomerForgotten"].includes(eventType)) {

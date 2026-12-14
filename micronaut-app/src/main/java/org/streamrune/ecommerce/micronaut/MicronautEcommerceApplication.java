@@ -36,6 +36,7 @@ import org.streamrune.ecommerce.domain.product.ProductEvent;
 @SerdeImport(OrderEvent.OrderShipped.class)
 @SerdeImport(OrderEvent.OrderDelivered.class)
 @SerdeImport(OrderEvent.OrderCancelled.class)
+@SerdeImport(OrderEvent.OrderCancellationReapplied.class)
 @SerdeImport(CustomerEvent.CustomerRegistered.class)
 @SerdeImport(CustomerEvent.ProfileUpdated.class)
 @SerdeImport(CustomerEvent.DataExportRequested.class)
