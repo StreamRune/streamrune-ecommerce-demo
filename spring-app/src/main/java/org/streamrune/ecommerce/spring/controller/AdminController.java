@@ -172,6 +172,11 @@ public class AdminController {
       case FAILED ->
           ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
               .body(Map.of("outcome", outcome.name()));
+      // The framework may add outcomes in a minor release: one this code does not know is answered
+      // as a failure, 500 with its name, so the operator sees that the replay did not succeed.
+      default ->
+          ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+              .body(Map.of("outcome", outcome.name()));
     };
   }
 

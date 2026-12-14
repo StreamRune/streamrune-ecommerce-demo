@@ -189,7 +189,9 @@ public record CommandRefusal(Reason reason, String message, String commandId) {
                   + " Wait for the replay, or send it again with the same key; a new key is a new"
                   + " operation.",
               commandId);
-      case AWAITING_OPERATOR ->
+      // The framework may add outcomes in a minor release: one this code does not know waits for
+      // an operator, the answer that never invites a second send of the command.
+      default ->
           new CommandRefusal(
               Reason.AWAITING_OPERATOR,
               "The command failed and is recorded for an operator, who replays or discards it: it"
