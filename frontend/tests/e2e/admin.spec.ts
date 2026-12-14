@@ -32,7 +32,7 @@ test.describe("Admin page", () => {
 
 const ENTRY = {
   commandId: "6f1c2a3e-0000-4000-8000-000000000001",
-  commandType: "org.streamrune.ecommerce.domain.inventory.InventoryCommand$AdjustInventory",
+  commandType: "AdjustInventory",
   errorType: "java.lang.IllegalStateException",
   errorMessage: "transient downstream failure",
   attempts: 3,
@@ -164,6 +164,37 @@ test.describe("Admin page — dead-letter Retry", () => {
       page.getByText(/reads the command's events at an older schema.*the entry keeps its attempt count/)
     ).toBeVisible();
     await expect(page.getByText(/The backend is busy/)).toHaveCount(0);
+    expect(sent).toHaveLength(1);
+  });
+
+  test("a 503 UNKNOWN_COMMAND_TYPE says no command of this release answers to the name", async ({
+    page,
+  }) => {
+    const sent = await deadLetterRetries(page, (route) =>
+      json(route, 503, { outcome: "UNKNOWN_COMMAND_TYPE" }, { "Retry-After": "5" })
+    );
+    await page.goto("/admin");
+    await page.getByRole("button", { name: "Retry" }).click();
+
+    await expect(
+      page.getByText(/answers to the entry's command name.*the entry keeps its attempt count/)
+    ).toBeVisible();
+    await expect(page.getByText(/The backend is busy/)).toHaveCount(0);
+    expect(sent).toHaveLength(1);
+  });
+
+  test("a 422 NOT_ROUTED says another command bus replays the entry", async ({ page }) => {
+    const sent = await deadLetterRetries(page, (route) =>
+      json(route, 422, {
+        outcome: "NOT_ROUTED",
+        message: "No decider of this backend's command bus handles the entry's command",
+      })
+    );
+    await page.goto("/admin");
+    await page.getByRole("button", { name: "Retry" }).click();
+
+    await expect(page.getByText(/No decider of this backend's command bus handles/)).toBeVisible();
+    await expect(page.getByRole("dialog")).toBeHidden();
     expect(sent).toHaveLength(1);
   });
 

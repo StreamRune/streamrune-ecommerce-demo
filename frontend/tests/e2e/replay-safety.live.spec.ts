@@ -116,7 +116,7 @@ function deadLetterAnAdjustment(
     `INSERT INTO dead_letter_queue (command_id, command_type, payload, aggregate_type,
        aggregate_id, error_type, error_message, attempts, first_attempt_at, user_id)
      VALUES ('${commandId}',
-       'org.streamrune.ecommerce.domain.inventory.InventoryCommand$AdjustInventory',
+       'AdjustInventory',
        '{"productId":"${productId}","quantityChange":${quantity},"reason":"replayed"}', 'inventory',
        '${productId}', 'java.lang.IllegalStateException', '${marker}', 3, NOW(), 'admin-1')`
   );

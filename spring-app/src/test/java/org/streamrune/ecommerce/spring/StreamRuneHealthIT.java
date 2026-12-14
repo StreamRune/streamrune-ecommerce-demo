@@ -44,10 +44,10 @@ class StreamRuneHealthIT extends AbstractIntegrationTest {
             "relay.inbox-retention-sweeper",
             "relay.outbox-relay",
             "relay.outbox-retention-sweeper",
-            "relay.saga-compensation-retry:"
-                + "org.streamrune.ecommerce.commands.saga.OrderFulfillmentState",
+            "relay.saga-compensation-retry:order-fulfillment",
             "relay.saga-dead-letter-retention-sweeper",
-            "relay.saga-timeout:" + "org.streamrune.ecommerce.commands.saga.OrderFulfillmentState",
+            "relay.saga-timeout:order-fulfillment",
+            "relay.saga-types",
             "relay.sse-event-feed");
     for (String relay : relays) {
       assertThat(block(health, relay)).as(relay).containsEntry("status", "UP");

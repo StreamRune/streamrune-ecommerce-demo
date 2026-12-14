@@ -659,7 +659,7 @@ class OwnerOrAdminRestAccessIT extends AbstractIntegrationTest {
         var insert =
             connection.prepareStatement(
                 "INSERT INTO saga_state (saga_id, saga_type, status, state_json)"
-                    + " VALUES (?, 'org.example.AnotherSaga', 'COMPLETED', '{}'::jsonb)")) {
+                    + " VALUES (?, 'another-saga', 'COMPLETED', '{}'::jsonb)")) {
       insert.setString(1, otherSaga);
       insert.executeUpdate();
     }

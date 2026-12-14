@@ -59,7 +59,7 @@ class CustomerCommandDeadLetterIT extends AbstractIntegrationTest {
 
     DeadLetterRow row = deadLetterRow(cid);
     assertThat(row).as("the failed registration is in the dead-letter queue").isNotNull();
-    assertThat(row.commandType()).isEqualTo(CustomerCommand.RegisterCustomer.class.getName());
+    assertThat(row.commandType()).isEqualTo("RegisterCustomer");
     assertThat(row.payload())
         .as("the customer id stays readable, the personal data is ciphertext")
         .contains(cid)
@@ -115,7 +115,7 @@ class CustomerCommandDeadLetterIT extends AbstractIntegrationTest {
 
     DeadLetterRow row = deadLetterRow(cid);
     assertThat(row).as("the failed update is in the dead-letter queue").isNotNull();
-    assertThat(row.commandType()).isEqualTo(CustomerCommand.UpdateProfile.class.getName());
+    assertThat(row.commandType()).isEqualTo("UpdateProfile");
     assertThat(row.payload()).doesNotContain("Dora Moved", newEmail, "1 New Street", "555-0100");
 
     client

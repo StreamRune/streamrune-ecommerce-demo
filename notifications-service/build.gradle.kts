@@ -28,6 +28,8 @@ dependencies {
     implementation("io.quarkus:quarkus-arc")
 
     testImplementation("io.quarkus:quarkus-junit5")
+    // StoredNamesAssertion, which StoredNamesIT compares the stored names with.
+    testImplementation("org.streamrune:streamrune-test:$sr")
     testImplementation(libs.testcontainers.rabbitmq)
     testImplementation(libs.testcontainers.junit)
     testImplementation(libs.awaitility)

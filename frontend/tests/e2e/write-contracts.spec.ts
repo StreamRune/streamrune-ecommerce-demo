@@ -1289,7 +1289,7 @@ test.describe("Admin and Fulfillment — what the page reads and sends", () => {
     await mockList(page, "/api/admin/dead-letters", [
       {
         commandId: "cmd_0149t5g0p6KunF1kBsysAVmeg",
-        commandType: "org.streamrune.ecommerce.domain.customer.CustomerCommand$UpdateProfile",
+        commandType: "UpdateProfile",
         commandPayload: "{}",
         streamId: "customer:cust-alice",
         errorType: "java.sql.SQLTransientConnectionException",

@@ -11,6 +11,7 @@ import org.streamrune.core.saga.SagaDecider;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.ecommerce.domain.inventory.InventoryCommand;
 import org.streamrune.ecommerce.domain.inventory.InventoryEvent;
@@ -81,8 +82,9 @@ import org.streamrune.ecommerce.domain.saga.OrderFulfillmentStatus;
  * {@code OrderCancelled} evolved by another order's saga. An origin has one writer, the command
  * bus, and no request header reaches it; {@link #correlateByEventData} receives the stream id and
  * the payload and nothing of the metadata. Saga dispatch binds a correlation id of its own, {@code
- * streamrune:saga:<sagaId>}, so one fulfillment reads as one flow in the log and in the audit
- * trail; a request that sends an id with the {@code streamrune:} prefix is answered {@code 400}.
+ * streamrune:saga:order-fulfillment:<sagaId>} (the saga's name, {@link #SAGA_TYPE}, and its id), so
+ * one fulfillment reads as one flow in the log and in the audit trail; a request that sends an id
+ * with the {@code streamrune:} prefix is answered {@code 400}.
  *
  * <p>{@link #evolve} and {@link #handle} check from the other side, against the order id and the
  * payment id the saga stores in its own state: an event that is not about this saga's order changes
@@ -123,21 +125,30 @@ import org.streamrune.ecommerce.domain.saga.OrderFulfillmentStatus;
  * two interfaces share {@code stateType}, {@code initialState}, {@code evolve}, {@code handle} and
  * {@code compensate}, and {@link #timeout()} exists only on the decider. A fulfillment that has not
  * reached {@code COMPLETED}, {@code COMPENSATED} or {@code FAILED} within its timeout, measured
- * from the saga's start, is compensated by the application's {@code SagaTimeoutRunner} with the
- * same {@link #compensate} the event path uses: the order is cancelled. The runner is built from
- * the saga's {@code SagaRunner}, whose forward fence is on: a forward command of a step still in
- * flight when the deadline claims the saga is stored before the claim, or is refused at its commit.
- * A forward command stored before the claim is covered: the compensation's cancellation starts the
- * undo of whatever the streams hold. The deadline holds until the saga applies {@code
- * OrderConfirmed}, not until the order is confirmed: when the saga's runner applies that event late
- * (a backlog, a lease moving to another backend), the deadline can claim a saga whose order the
- * read model already shows {@code CONFIRMED}, and the cancellation refunds the paid order and
- * releases its stock. It also bounds a payment the gateway gives no answer for, which the saga
- * waits for until then. The timeout is {@link #DEFAULT_TIMEOUT} unless the application passes one
- * ({@code app.saga.fulfillment-timeout} in the three apps).
+ * from the saga's start (and again from the replay that takes a quarantined saga out of {@code
+ * FAULTED}), is compensated by the application's {@code SagaTimeoutRunner} with the same {@link
+ * #compensate} the event path uses: the order is cancelled. The runner is built from the saga's
+ * {@code SagaRunner}, whose forward fence is on: a forward command of a step still in flight when
+ * the deadline claims the saga is stored before the claim, or is refused at its commit. A forward
+ * command stored before the claim is covered: the compensation's cancellation starts the undo of
+ * whatever the streams hold. The deadline holds until the saga applies {@code OrderConfirmed}, not
+ * until the order is confirmed: when the saga's runner applies that event late (a backlog, a lease
+ * moving to another backend), the deadline can claim a saga whose order the read model already
+ * shows {@code CONFIRMED}, and the cancellation refunds the paid order and releases its stock. It
+ * also bounds a payment the gateway gives no answer for, which the saga waits for until then. The
+ * timeout is {@link #DEFAULT_TIMEOUT} unless the application passes one ({@code
+ * app.saga.fulfillment-timeout} in the three apps).
  */
 public class OrderFulfillmentSaga
     implements SagaOrchestrator<OrderFulfillmentState>, SagaDecider<OrderFulfillmentState> {
+
+  /**
+   * The saga's name: what the saga store, the saga dead-letter entries, the saga's lease ({@code
+   * saga:order-fulfillment}), its idempotency keys, its correlation ids and the origin in the
+   * metadata of every event it causes carry. It is chosen here, independent of the class names, so
+   * renaming or moving this class or {@link OrderFulfillmentState} changes nothing stored.
+   */
+  public static final SagaType SAGA_TYPE = SagaType.of("order-fulfillment");
 
   /**
    * The reason of the cancellation every compensation of this saga dispatches: a step that failed
@@ -175,6 +186,11 @@ public class OrderFulfillmentSaga
   @Override
   public Optional<Duration> timeout() {
     return Optional.of(timeout);
+  }
+
+  @Override
+  public SagaType sagaType() {
+    return SAGA_TYPE;
   }
 
   @Override

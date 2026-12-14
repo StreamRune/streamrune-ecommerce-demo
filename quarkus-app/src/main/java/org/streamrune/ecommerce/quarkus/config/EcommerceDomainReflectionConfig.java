@@ -53,16 +53,16 @@ import org.streamrune.ecommerce.queries.query.ListProducts;
  * sealed event interfaces are listed in {@code
  * META-INF/native-image/org.streamrune.ecommerce/quarkus-app/reachability-metadata.json}, not here.
  * A native image answers {@code Class#getPermittedSubclasses()} only for a sealed type registered
- * for reflection, and StreamRune expands a sealed root through that call — the dead-letter runner's
- * {@code registerCommand(InventoryCommand.class)} (see {@link
- * StreamRuneProducer#deadLetterRetryRunner}), the {@code @Encrypted} and authorization startup
- * checks over the registered deciders' command roots — refusing to start the application when a
- * root reports none. {@code @RegisterForReflection} on a root does not make the image list its
- * permitted subclasses (measured: Quarkus writes a legacy {@code reflect-config.json} entry without
- * {@code allPermittedSubclasses}, and the binary still refused {@code PaymentCommand}); a {@code
- * {"type": ...}} entry in {@code reachability-metadata.json} does. {@code
- * EcommerceDomainReflectionConfigTest} pins that every sealed supertype of a type registered here
- * is listed there.
+ * for reflection, and StreamRune expands a sealed root through that call — the command bus names
+ * every command of the registered deciders' command roots when it is built (the names the inbox,
+ * the dead-letter queue, {@link StreamRuneProducer#deadLetterRetryRunner} and the audit use), and
+ * the {@code @Encrypted} and authorization startup checks walk the same roots — refusing to start
+ * the application when a root reports none. {@code @RegisterForReflection} on a root does not make
+ * the image list its permitted subclasses (measured: Quarkus writes a legacy {@code
+ * reflect-config.json} entry without {@code allPermittedSubclasses}, and the binary still refused
+ * {@code PaymentCommand}); a {@code {"type": ...}} entry in {@code reachability-metadata.json}
+ * does. {@code EcommerceDomainReflectionConfigTest} pins that every sealed supertype of a type
+ * registered here is listed there.
  */
 @RegisterForReflection(
     targets = {

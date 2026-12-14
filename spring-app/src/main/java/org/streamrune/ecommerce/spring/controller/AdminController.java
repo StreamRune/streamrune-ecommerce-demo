@@ -22,8 +22,7 @@ import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.GlobalOffset;
-import org.streamrune.core.types.SagaType;
-import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.queries.access.OwnerOrAdminAccess;
 import org.streamrune.ecommerce.spring.config.PaymentGatewayCircuitBreaker;
 import org.streamrune.ecommerce.spring.config.PaymentGatewaySimulator;
@@ -54,6 +53,15 @@ public class AdminController {
       "The entry is older than the command-inbox retention window, so a replay may not be"
           + " deduplicated."
           + REMEDY;
+
+  /**
+   * Why an entry is {@code NOT_ROUTED}: the command bus of this backend names the command and no
+   * decider of it handles the command, so a retry here cannot run it.
+   */
+  private static final String NOT_ROUTED_MESSAGE =
+      "No decider of this backend's command bus handles the entry's command: another command bus"
+          + " of the application dead-lettered it, and the dead-letter runner on that bus replays"
+          + " it. A retry here does not run it, with or without ?force=true.";
 
   private final CircuitBreakerCommandInterceptor circuitBreaker;
   private final PaymentGatewayCircuitBreaker paymentGatewayCircuitBreaker;
@@ -126,6 +134,15 @@ public class AdminController {
       auditOperatorDecision("DLQ_FORCED_REPLAY", entry.get());
     }
     var outcome = deadLetterRetryRunner.retry(commandId, force);
+    return retryAnswer(outcome);
+  }
+
+  /**
+   * The answer to a retry: its outcome, with the reason when the operator has to decide or cannot
+   * replay the entry here.
+   */
+  static ResponseEntity<Map<String, String>> retryAnswer(
+      DeadLetterRetryRunner.RetryOutcome outcome) {
     return switch (outcome) {
       case REPLAYED -> ResponseEntity.ok(Map.of("outcome", outcome.name()));
       case NOT_FOUND -> ResponseEntity.notFound().build();
@@ -135,13 +152,23 @@ public class AdminController {
       case STALE_REPLAY_BLOCKED ->
           ResponseEntity.status(HttpStatus.CONFLICT)
               .body(Map.of("outcome", outcome.name(), "message", STALE_REPLAY_MESSAGE));
-      // Nothing ran and the entry is untouched, so the operator tries again later: the bus admits
-      // no more work (ADMISSION_REFUSED), or this replica's code reads the command's aggregate at
-      // an older event schema than one it holds, during a rolling deployment (READER_BEHIND).
-      case ADMISSION_REFUSED, READER_BEHIND ->
+      // Nothing ran and the entry keeps its attempt count, so the operator tries again later: the
+      // bus admits no more work (ADMISSION_REFUSED), this replica's code reads the command's
+      // aggregate at an older event schema than one it holds, during a rolling deployment
+      // (READER_BEHIND), or no command of this replica's release answers to the entry's stored
+      // command name: an entry a newer release stored, or a command class renamed without keeping
+      // its stored name (UNKNOWN_COMMAND_TYPE).
+      case ADMISSION_REFUSED, READER_BEHIND, UNKNOWN_COMMAND_TYPE ->
           ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
               .header("Retry-After", "5")
               .body(Map.of("outcome", outcome.name()));
+      // The command bus names the command and routes it to no decider: another bus of the
+      // application dead-lettered it, and a retry here never runs it, so the answer is not a 503
+      // to retry later, and not a 409, which asks the operator for a forced replay that cannot
+      // help either (NOT_ROUTED). Nothing ran and the entry keeps its attempt count.
+      case NOT_ROUTED ->
+          ResponseEntity.status(422)
+              .body(Map.of("outcome", outcome.name(), "message", NOT_ROUTED_MESSAGE));
       case FAILED ->
           ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
               .body(Map.of("outcome", outcome.name()));
@@ -305,7 +332,7 @@ public class AdminController {
   public List<String> listFaultedSagas(@RequestParam(defaultValue = "50") int limit) {
     requireAdmin();
     return sagaStore
-        .findByStatus(SagaType.fromClass(OrderFulfillmentState.class), SagaStatus.FAULTED, limit)
+        .findByStatus(OrderFulfillmentSaga.SAGA_TYPE, SagaStatus.FAULTED, limit)
         .stream()
         .map(SagaId::value)
         .toList();

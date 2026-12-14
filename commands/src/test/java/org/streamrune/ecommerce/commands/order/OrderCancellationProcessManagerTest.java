@@ -25,7 +25,7 @@ import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.UserId;
 import org.streamrune.core.types.Version;
-import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.domain.common.Money;
 import org.streamrune.ecommerce.domain.inventory.InventoryCommand;
 import org.streamrune.ecommerce.domain.order.OrderEvent;
@@ -73,9 +73,9 @@ class OrderCancellationProcessManagerTest {
     // The saga's own cancellation carries its origin; a request's carries none.
     EventEnvelope bySaga =
         SagaEnvelopes.causedBy(
-            OrderFulfillmentState.class, SAGA, ORDER, cancellation("why", line("p1", 2)));
+            OrderFulfillmentSaga.SAGA_TYPE, SAGA, ORDER, cancellation("why", line("p1", 2)));
     EventEnvelope byRequest = byARequest(cancellation("why", line("p1", 2)));
-    SagaType sagaType = SagaType.fromClass(OrderFulfillmentState.class);
+    SagaType sagaType = OrderFulfillmentSaga.SAGA_TYPE;
 
     manager.onEvents(List.of(bySaga));
     assertContinuation(bySaga, new SagaOrigin(sagaType, SAGA, 1));

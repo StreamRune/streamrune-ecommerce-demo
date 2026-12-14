@@ -1,0 +1,55 @@
+# The names this application stores data under, one per line: the command names (the command
+# inbox, the dead-letter queue, the audit log), the event and snapshot state names (event_stream,
+# snapshot_store) and the saga's name (saga_state, saga_dead_letters, saga keys, correlation ids).
+# StoredNamesTest compares them with the application: a rename that would change a stored name
+# fails it, with the line that keeps the name.
+command AdjustInventory
+command CancelOrder
+command CancelPayment
+command CapturePayment
+command ConfirmOrder
+command ConfirmReservation
+command CreateProduct
+command DeliverOrder
+command DiscontinueProduct
+command FailPayment
+command ForgetCustomer
+command InitiatePayment
+command PlaceOrder
+command ReceiveShipment
+command RegisterCustomer
+command ReleaseStock
+command RequestDataExport
+command ReserveStock
+command ShipOrder
+command UpdatePrice
+command UpdateProfile
+event CustomerForgotten
+event CustomerRegistered
+event DataExportRequested
+event InventoryAdjusted
+event OrderCancelled
+event OrderConfirmed
+event OrderDelivered
+event OrderPlaced
+event OrderShipped
+event PaymentCaptured
+event PaymentFailed
+event PaymentInitiated
+event PaymentRefunded
+event PaymentVoided
+event PriceUpdated
+event ProductCreated
+event ProductDiscontinued
+event ProfileUpdated
+event ReservationConfirmed
+event ShipmentReceived
+event StockReleased
+event StockReservationRefused
+event StockReserved
+state CustomerState
+state InventoryState
+state OrderState
+state PaymentState
+state ProductState
+saga order-fulfillment

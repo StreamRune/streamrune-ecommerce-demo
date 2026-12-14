@@ -1637,6 +1637,7 @@ import org.streamrune.core.saga.SagaDecider;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaOrchestrator;
 import org.streamrune.core.types.AggregateId;
+import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.ecommerce.domain.inventory.InventoryCommand;
 import org.streamrune.ecommerce.domain.inventory.InventoryEvent;
@@ -1707,8 +1708,9 @@ import org.streamrune.ecommerce.domain.saga.OrderFulfillmentStatus;
  * {@code OrderCancelled} evolved by another order's saga. An origin has one writer, the command
  * bus, and no request header reaches it; {@link #correlateByEventData} receives the stream id and
  * the payload and nothing of the metadata. Saga dispatch binds a correlation id of its own, {@code
- * streamrune:saga:<sagaId>}, so one fulfillment reads as one flow in the log and in the audit
- * trail; a request that sends an id with the {@code streamrune:} prefix is answered {@code 400}.
+ * streamrune:saga:order-fulfillment:<sagaId>} (the saga's name, {@link #SAGA_TYPE}, and its id), so
+ * one fulfillment reads as one flow in the log and in the audit trail; a request that sends an id
+ * with the {@code streamrune:} prefix is answered {@code 400}.
  *
  * <p>{@link #evolve} and {@link #handle} check from the other side, against the order id and the
  * payment id the saga stores in its own state: an event that is not about this saga's order changes
@@ -1749,21 +1751,30 @@ import org.streamrune.ecommerce.domain.saga.OrderFulfillmentStatus;
  * two interfaces share {@code stateType}, {@code initialState}, {@code evolve}, {@code handle} and
  * {@code compensate}, and {@link #timeout()} exists only on the decider. A fulfillment that has not
  * reached {@code COMPLETED}, {@code COMPENSATED} or {@code FAILED} within its timeout, measured
- * from the saga's start, is compensated by the application's {@code SagaTimeoutRunner} with the
- * same {@link #compensate} the event path uses: the order is cancelled. The runner is built from
- * the saga's {@code SagaRunner}, whose forward fence is on: a forward command of a step still in
- * flight when the deadline claims the saga is stored before the claim, or is refused at its commit.
- * A forward command stored before the claim is covered: the compensation's cancellation starts the
- * undo of whatever the streams hold. The deadline holds until the saga applies {@code
- * OrderConfirmed}, not until the order is confirmed: when the saga's runner applies that event late
- * (a backlog, a lease moving to another backend), the deadline can claim a saga whose order the
- * read model already shows {@code CONFIRMED}, and the cancellation refunds the paid order and
- * releases its stock. It also bounds a payment the gateway gives no answer for, which the saga
- * waits for until then. The timeout is {@link #DEFAULT_TIMEOUT} unless the application passes one
- * ({@code app.saga.fulfillment-timeout} in the three apps).
+ * from the saga's start (and again from the replay that takes a quarantined saga out of {@code
+ * FAULTED}), is compensated by the application's {@code SagaTimeoutRunner} with the same {@link
+ * #compensate} the event path uses: the order is cancelled. The runner is built from the saga's
+ * {@code SagaRunner}, whose forward fence is on: a forward command of a step still in flight when
+ * the deadline claims the saga is stored before the claim, or is refused at its commit. A forward
+ * command stored before the claim is covered: the compensation's cancellation starts the undo of
+ * whatever the streams hold. The deadline holds until the saga applies {@code OrderConfirmed}, not
+ * until the order is confirmed: when the saga's runner applies that event late (a backlog, a lease
+ * moving to another backend), the deadline can claim a saga whose order the read model already
+ * shows {@code CONFIRMED}, and the cancellation refunds the paid order and releases its stock. It
+ * also bounds a payment the gateway gives no answer for, which the saga waits for until then. The
+ * timeout is {@link #DEFAULT_TIMEOUT} unless the application passes one ({@code
+ * app.saga.fulfillment-timeout} in the three apps).
  */
 public class OrderFulfillmentSaga
     implements SagaOrchestrator<OrderFulfillmentState>, SagaDecider<OrderFulfillmentState> {
+
+  /**
+   * The saga's name: what the saga store, the saga dead-letter entries, the saga's lease ({@code
+   * saga:order-fulfillment}), its idempotency keys, its correlation ids and the origin in the
+   * metadata of every event it causes carry. It is chosen here, independent of the class names, so
+   * renaming or moving this class or {@link OrderFulfillmentState} changes nothing stored.
+   */
+  public static final SagaType SAGA_TYPE = SagaType.of("order-fulfillment");
 
   /**
    * The reason of the cancellation every compensation of this saga dispatches: a step that failed
@@ -1801,6 +1812,11 @@ public class OrderFulfillmentSaga
   @Override
   public Optional<Duration> timeout() {
     return Optional.of(timeout);
+  }
+
+  @Override
+  public SagaType sagaType() {
+    return SAGA_TYPE;
   }
 
   @Override
@@ -2064,6 +2080,7 @@ public class OrderFulfillmentSaga
 
 The methods that carry the weight here:
 
+- `sagaType` is the saga's name, `order-fulfillment` (the constant `SAGA_TYPE`). Both interfaces declare it, and a saga without one does not compile. The name is what the framework stores and sends for the saga: the `saga_type` column of its rows in `saga_state` and of its entries in `saga_dead_letters`, its lease `saga:order-fulfillment`, the idempotency keys of its commands, its correlation id and the origin in the metadata of every event it causes. The application chooses it, independent of the classes: renaming or moving `OrderFulfillmentSaga` or `OrderFulfillmentState` changes nothing stored. A name is a lowercase ASCII letter followed by lowercase letters, digits, `.`, `_` or `-`, 100 characters at most; it never holds a `:`, so the keys that embed it read back unambiguously. Changing it once sagas are stored is a migration of its own (Chapter 14, Step 3c).
 - `isStartEvent` tells `SagaRunner` which event creates a new saga instance. Only `OrderPlaced` qualifies.
 - `extractSagaId` derives the saga's stable identity from the start event. The pattern `"fulfillment-" + orderId` is predictable and unique per order. The prefix is `OrderCommand.PlaceOrder.SAGA_ID_PREFIX`, the constant that also fixes the longest order id `PlaceOrder` accepts (243 characters, chapter 8), so the id this method builds always fits the 255 characters of a `SagaId`.
 - `correlateByEventData` routes an event that no fulfillment caused. `SagaRunner` calls it only for a non-start event whose metadata carries no origin of this saga type, and hands it the stream id and the payload, nothing of the metadata. A request writes one of the events the saga reacts to — `OrderCancelled`, by the order's customer or an `ADMIN` (Chapter 9) — and it belongs to the saga of the order it names. `OrderConfirmed` is written by the saga's own `ConfirmOrder` and arrives by its origin. Every other event belongs to no saga, and so does an event whose order id no `SagaId` can hold: the method answers `Optional.empty()` for it and does not throw, because a routing method that throws turns the event into a poison event (Step 6). The payment and inventory events are not listed: only the saga's commands and the process managers that continue its events write them for a fulfillment, and those events carry the saga's origin, by which `SagaRunner` routes them without calling this method.
@@ -2071,7 +2088,7 @@ The methods that carry the weight here:
 - `evolve` moves on only from the step an event belongs to. `PaymentCaptured` and `PaymentFailed` count only while the saga waits for its payment: the gateway may take the money for a call it reported as failed, and the payment then records the capture and refunds it in one append (Step 1) — that late `PaymentCaptured` reaches a `CANCELLING` saga and changes nothing, so the saga does not reserve stock for an order it is cancelling. `StockReserved` counts in `AWAITING_INVENTORY`, for a product of the order's lines not counted yet; `OrderConfirmed` completes the saga in `AWAITING_CONFIRMATION`. An `OrderCancelled` while the saga waits for its payment, its stock or its confirmation is a cancellation the saga did not ask for, by the order's customer or an `ADMIN` (Chapter 9): the saga moves to `COMPENSATING`. That row write opens the saga's compensation episode, and from then on the forward fence ([Reliability under failure](#reliability-under-failure)) refuses every forward command of the saga at its commit. Nothing is dispatched at that moment: the compensation runs when the saga's next event arrives, its deadline passes, or the compensation retry sweeper (every 10 seconds in the demo, Step 6) takes the row. In `CANCELLING`, the `OrderCancelled` of the saga's own cancellation closes the saga `FAILED`. Nobody but the saga confirms an order: the order decider's `guard` refuses a `ConfirmOrder` that no saga dispatched (Chapter 8, Step 2), and the order endpoints have no confirm route, so every `OrderConfirmed` is the saga's own.
 - `evolve` and `handle` both start with `isAboutThisSaga`: an event that is not about this saga's order changes nothing and dispatches nothing. It does not depend on how the event was routed. It compares the event with what the saga stores: the order id and the payment id recorded from `OrderPlaced`, and for `OrderPlaced` itself the order the saga id is built from. Routing answers another question. An origin says which saga's command caused an event, and that is not by itself a statement about which order the event names; `correlateByEventData` could answer wrongly. The check keeps the rule true in both cases, and for a caller that feeds the saga by another path, a dead-letter replay under an explicit saga id (Chapter 14) for one.
 - `compensate` is called by `SagaRunner` when a dispatched `SagaCommand` fails for good, by the timeout runner when the deadline passes, and to resume a saga a foreign cancellation moved to `COMPENSATING`. In every state it returns the same list: one `CancelOrder` with the constant reason `COMPENSATION_REASON` ("Order fulfillment did not complete"). It is a pure function of the state, so every resume of an episode dispatches the same command under the same key. The release of the stock and the refund are not in the list, and that is the design: every `OrderCancelled` is undone by the `OrderCancellationProcessManager` (Step 5c), the compensation's too, and its undo reads what the streams hold — so a reservation or a capture stored before the claim, which the row does not record yet, is released or refunded all the same. The framework dispatches every compensation command even after one of them is refused, and the decider refuses to cancel a shipped order. Picture a deadline that claims a saga whose `ConfirmOrder` has just committed, and an `ADMIN` who ships the order before the compensation's `CancelOrder` runs: a list `[CancelOrder, ReleaseStock…, CancelPayment]` would refund and release that shipped order. With `[CancelOrder]` alone the refused cancellation stores no `OrderCancelled`, nothing is undone, and the episode ends `FAILED`: the order is shipped and paid for. `SagaCommand` pairs each command with an `AggregateId`, not a bare string — the type carries the routing target through `SagaRunner`'s dispatch. The saga builds it with `new AggregateId(...)`, not the `AggregateId.of(...)` your id extractors use. `of` is the factory for ids a client sends, and it refuses control characters and ids longer than 255 characters (chapter 2). Every id here comes from the saga's stored state instead: the order, payment and product ids it recorded from `OrderPlaced`. Inside `handle()` or `compensate()`, `of` would throw on such a value, and the framework would quarantine the event as poison, with the payment captured and never refunded. The order endpoints never record a product id that `of` would refuse here: the `OrderCommand.OrderLine` constructor (chapter 8) refuses one that carries a control character, or is longer than 255 characters, when the order is placed. The client gets a `400`, and no payment is taken. With the constructor, the command still reaches the bus, and the id extractor applies `AggregateId.of` there. A product id that reached the log without crossing the order-line check, such as one in an `OrderPlaced` event an application appended itself, is refused at that point with an `IllegalArgumentException`. The saga treats that like a business rejection: it compensates the step, and the order's cancellation refunds the payment.
-- `timeout` is the saga's deadline. The class implements `SagaDecider` as well as `SagaOrchestrator`: the two interfaces share `stateType`, `initialState`, `evolve`, `handle` and `compensate`, and `timeout()` exists only on the decider, which is what a `SagaTimeoutRunner` takes (Step 6). A fulfillment that has not reached `COMPLETED`, `COMPENSATED` or `FAILED` within the timeout, measured from the saga's start and not reset by its later events, is compensated with the same `compensate()`: the order is cancelled, and the cancellation's undo covers whatever a step in flight stored before the claim ([Reliability under failure](#reliability-under-failure)). `new OrderFulfillmentSaga()` takes `DEFAULT_TIMEOUT`, fifteen minutes; `new OrderFulfillmentSaga(Duration)` takes another, and refuses `null` and a zero or negative duration. The three apps pass `app.saga.fulfillment-timeout`.
+- `timeout` is the saga's deadline. The class implements `SagaDecider` as well as `SagaOrchestrator`: the two interfaces share `stateType`, `initialState`, `evolve`, `handle` and `compensate`, and `timeout()` exists only on the decider, which is what a `SagaTimeoutRunner` takes (Step 6). A fulfillment that has not reached `COMPLETED`, `COMPENSATED` or `FAILED` within the timeout, measured from the saga's start and not reset by its later events (a replay that takes a quarantined saga out of `FAULTED` gives it its whole timeout again, Chapter 14), is compensated with the same `compensate()`: the order is cancelled, and the cancellation's undo covers whatever a step in flight stored before the claim ([Reliability under failure](#reliability-under-failure)). `new OrderFulfillmentSaga()` takes `DEFAULT_TIMEOUT`, fifteen minutes; `new OrderFulfillmentSaga(Duration)` takes another, and refuses `null` and a zero or negative duration. The three apps pass `app.saga.fulfillment-timeout`.
 
 **Who routes what.** An event that is not a start event reaches a saga in one of two ways.
 
@@ -2082,9 +2099,9 @@ When both could apply, the origin decides and `correlateByEventData` is not call
 
 **What a correlation id is for.** It ties the commands and events of one flow together for whoever reads the log or the audit trail, and it is the client's to choose: the request filter binds whatever arrives in `X-Correlation-Id` and generates an id only when the header is missing or blank. Nothing routes by it, and the reason is what such routing would allow. A customer who cancels their own order with `X-Correlation-Id: fulfillment-<somebody else's order>` would have *their* `OrderCancelled` handed to *that* saga. A saga that took it for a cancellation of its own order would start compensating, and its compensation cancels that order: somebody else's purchase cancelled, its stock released and its payment refunded, by a customer who may not even read it. `correlateByEventData` cannot make that mistake, because it never sees the metadata.
 
-Saga dispatch binds a correlation id of its own, `streamrune:saga:<sagaId>` — `streamrune:saga:fulfillment-o-100` for order `o-100` — so one fulfillment reads as one flow: its events and the audit rows of its commands carry that id. The `streamrune:` prefix is reserved for ids the framework binds. A request that sends one is answered `400` by the request filter before any command runs (Chapter 9), and the command bus refuses a command that runs under a reserved id without the saga origin that belongs to it (`ReservedCorrelationIdException`). A client keeps `X-Correlation-Id` for tracing its own requests, under any id that does not start with `streamrune:`; it has no value that addresses a saga.
+Saga dispatch binds a correlation id of its own, `streamrune:saga:<sagaType>:<sagaId>` — `streamrune:saga:order-fulfillment:fulfillment-o-100` for order `o-100` — so one fulfillment reads as one flow: its events and the audit rows of its commands carry that id. The `streamrune:` prefix is reserved for ids the framework binds. A request that sends one is answered `400` by the request filter before any command runs (Chapter 9), and the command bus refuses a command that runs under a reserved id without the saga origin that belongs to it (`ReservedCorrelationIdException`). A client keeps `X-Correlation-Id` for tracing its own requests, under any id that does not start with `streamrune:`; it has no value that addresses a saga.
 
-`FulfillmentSagaRoutingIT` in each of the three apps places two orders of two customers whose sagas wait for their payment. One customer cancels their own order with the other saga's id in `X-Correlation-Id`: the request succeeds, and the stored `OrderCancelled` carries that correlation id and no origin. The cancellation names the caller's order, so it reaches the caller's saga, which moves to `COMPENSATING`; the other saga's row is the row that was stored — still `AWAITING_PAYMENT`, at its first version, with no event applied to it. The same request with `X-Correlation-Id: streamrune:saga:fulfillment-<the other order>` is answered `400` with a plain-text body; no event is stored and both rows stay as they were.
+`FulfillmentSagaRoutingIT` in each of the three apps places two orders of two customers whose sagas wait for their payment. One customer cancels their own order with the other saga's id in `X-Correlation-Id`: the request succeeds, and the stored `OrderCancelled` carries that correlation id and no origin. The cancellation names the caller's order, so it reaches the caller's saga, which moves to `COMPENSATING`; the other saga's row is the row that was stored — still `AWAITING_PAYMENT`, at its first version, with no event applied to it. The same request with `X-Correlation-Id: streamrune:saga:order-fulfillment:fulfillment-<the other order>` is answered `400` with a plain-text body; no event is stored and both rows stay as they were.
 
 ### Step 4 — Saga tests
 
@@ -2171,7 +2188,7 @@ class OrderFulfillmentSagaTest {
   private EventEnvelope causedBySagaOf(
       String orderId, DomainEvent event, AggregateType type, String id) {
     return SagaEnvelopes.causedBy(
-        OrderFulfillmentState.class,
+        OrderFulfillmentSaga.SAGA_TYPE,
         new SagaId("fulfillment-" + orderId),
         StreamId.of(type, new AggregateId(id)),
         event);
@@ -3860,7 +3877,7 @@ Each takes a whole number from 1 to 64; another value fails the start, naming th
 **The connection budget.** A step in flight holds one connection of the application's pool while its command loads and appends, plus whatever the aggregate locker holds from that pool for its lock. The integration's default locker, `LocalStripedLocker`, holds none, and neither does the `PgAdvisoryLocker` with a pool of its own that Chapter 12 gives the demo, so the saga's steps hold up to four of the application pool's ten connections (Hikari's default; the app sets no size). The integration checks the budget once the application has started and its saga subscription is built, and logs one `INFO` line per saga type:
 
 ```text
-StreamRune: saga type org.streamrune.ecommerce.commands.saga.OrderFulfillmentState (subscription 'order-fulfillment-saga'): parallelism 4 (streamrune.saga.parallelism); its steps hold up to 4 connections at once
+StreamRune: saga type order-fulfillment (subscription 'order-fulfillment-saga'): parallelism 4 (streamrune.saga.parallelism); its steps hold up to 4 connections at once
 ```
 
 The line names the subscriptions the saga is delivered through, its parallelism, the property that decided it — `streamrune.saga.parallelism`, whose default of 4 holds when nothing names a value — and the connections its steps hold. When they can hold more than half of the pool's maximum, a `WARN` follows: with the pool of ten, from a parallelism of 6 on (Chapter 17 shows it). A locker that takes its lock connection from the application's pool, a `PgAdvisoryLocker` built with its constructor, holds a second connection per step, and the start is refused when the locks alone can take the whole pool: every connection could then be held as a lock while its step waits for another.
@@ -3910,8 +3927,6 @@ public SagaTimeoutRunner<OrderFulfillmentState> orderFulfillmentTimeoutRunner(
           .decider(orderFulfillmentSaga)
           .sagaStore(sagaStore)
           .commandBus(commandBus)
-          // The saga runner stores its rows under the state class; the sweep selects by it.
-          .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
           .sagaRunner(orderFulfillmentSagaRunner)
           .pollInterval(pollInterval)
           .metrics(metrics.getIfAvailable(() -> StreamRuneMetrics.NOOP))
@@ -3922,7 +3937,7 @@ public SagaTimeoutRunner<OrderFulfillmentState> orderFulfillmentTimeoutRunner(
 }
 ```
 
-Every `app.saga.timeout-poll-interval` the runner looks for fulfillments past their deadline and claims each one: it writes the row to `COMPENSATING` before it dispatches anything, then calls the saga's `compensate()` and dispatches what it returns. `sagaRunner(orderFulfillmentSagaRunner)` is required — `build()` refuses a timeout runner that names neither `sagaRunner(...)` nor `stepLock(...)` — and binds the runner to the saga runner's step lock ([Reliability under failure](#reliability-under-failure) says what that buys). `inboxRetentionMaxAge` is the deployment's `streamrune.inbox.retention-max-age`: a compensation the runner resumes after its keys may have been pruned is faulted instead of dispatched again (Chapter 14). The integration does not start an application's timeout runner, so the bean method starts it, as the subscription beans start theirs, and `destroyMethod = "close"` closes it with the context (the runner is `AutoCloseable`, like the subscriptions). Built with `.sagaRunner(...)`, it also follows the runner's lease: it looks for deadlines only while the saga subscription of its own backend leads, so it claims where the saga's steps run. When the saga subscription of its process has not started by the runner's second poll, the runner logs one `INFO` line — a subscription that starts a moment after the runner, as it does here (the subscription bean depends on this one), opens the lease first and costs no line; if no such subscription has started 15 seconds after the timeout runner did, it logs a `WARN` and reads `DEGRADED` in health. The integration does register it for liveness: the health component gains a `relay.saga-timeout:` block (Chapter 15).
+Every `app.saga.timeout-poll-interval` the runner looks for fulfillments past their deadline and claims each one: it writes the row to `COMPENSATING` before it dispatches anything, then calls the saga's `compensate()` and dispatches what it returns. The runner takes the saga's name from the decider's `sagaType()`, `order-fulfillment`, and looks only at the rows stored under it. `sagaRunner(orderFulfillmentSagaRunner)` is required — `build()` refuses a timeout runner that names neither `sagaRunner(...)` nor `stepLock(...)`, and one whose saga runner drives another saga name — and binds the runner to the saga runner's step lock ([Reliability under failure](#reliability-under-failure) says what that buys). `inboxRetentionMaxAge` is the deployment's `streamrune.inbox.retention-max-age`: a compensation the runner resumes after its keys may have been pruned is faulted instead of dispatched again (Chapter 14). The integration does not start an application's timeout runner, so the bean method starts it, as the subscription beans start theirs, and `destroyMethod = "close"` closes it with the context (the runner is `AutoCloseable`, like the subscriptions). Built with `.sagaRunner(...)`, it also follows the runner's lease: it looks for deadlines only while the saga subscription of its own backend leads, so it claims where the saga's steps run. When the saga subscription of its process has not started by the runner's second poll, the runner logs one `INFO` line — a subscription that starts a moment after the runner, as it does here (the subscription bean depends on this one), opens the lease first and costs no line; if no such subscription has started 15 seconds after the timeout runner did, it logs a `WARN` and reads `DEGRADED` in health. The integration does register it for liveness: the health component gains a `relay.saga-timeout:` block (Chapter 15).
 
 **PaymentGatewayCircuitBreaker bean** — the breaker the process manager wraps around the gateway call (the class of Step 5b). Three consecutive calls without an answer open it; a 30-second cooldown then admits one probe:
 
@@ -4138,7 +4153,7 @@ The payment's five events go into the `SimpleEventTypeRegistry` of the `eventTyp
 .registerSealed(org.streamrune.ecommerce.domain.payment.PaymentEvent.class)
 ```
 
-The new imports name the saga's and the payment's classes (`OrderFulfillmentSaga`, `OrderFulfillmentState`, `PaymentDecider`, `PaymentCommand`, `PaymentState`, the two process managers), Spring's `ObjectProvider`, `@Value` and `@DependsOn`, `java.time.Duration` and the framework's `SubscriptionLeadership` and `SagaType`; the framework's runtime and PostgreSQL types (`SagaRunner`, `SagaTimeoutRunner`, `PollingEventSubscription`, `SubscriptionHealthContributor`, `PostgresSagaStore`, `PostgresSagaDeadLetterStore`, `PostgresCommandInbox`) come with `org.streamrune.runtime.*` and `org.streamrune.postgres.*`. `PaymentProcessManager`, `PaymentGatewaySimulator` and `PaymentGatewayCircuitBreaker` live in the same `config` package as `StreamRuneConfig`, so they need no import. The whole class at the end of this chapter:
+The new imports name the saga's and the payment's classes (`OrderFulfillmentSaga`, `OrderFulfillmentState`, `PaymentDecider`, `PaymentCommand`, `PaymentState`, the two process managers), Spring's `ObjectProvider`, `@Value` and `@DependsOn`, `java.time.Duration` and the framework's `SubscriptionLeadership`; the framework's runtime and PostgreSQL types (`SagaRunner`, `SagaTimeoutRunner`, `PollingEventSubscription`, `SubscriptionHealthContributor`, `PostgresSagaStore`, `PostgresSagaDeadLetterStore`, `PostgresCommandInbox`) come with `org.streamrune.runtime.*` and `org.streamrune.postgres.*`. `PaymentProcessManager`, `PaymentGatewaySimulator` and `PaymentGatewayCircuitBreaker` live in the same `config` package as `StreamRuneConfig`, so they need no import. The whole class at the end of this chapter:
 
 <details>
 <summary><code>StreamRuneConfig.java</code> at the end of Chapter 11</summary>
@@ -4168,7 +4183,6 @@ import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.ProjectionName;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.upcasting.EventUpcaster;
@@ -4684,8 +4698,6 @@ public class StreamRuneConfig {
             .decider(orderFulfillmentSaga)
             .sagaStore(sagaStore)
             .commandBus(commandBus)
-            // The saga runner stores its rows under the state class; the sweep selects by it.
-            .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
             .sagaRunner(orderFulfillmentSagaRunner)
             .pollInterval(pollInterval)
             .metrics(metrics.getIfAvailable(() -> StreamRuneMetrics.NOOP))
@@ -4919,13 +4931,13 @@ docker compose exec postgres psql -U postgres -d streamrune_ecommerce -c "
 ```
 
 ```
-    event_type    |            correlation_id            |    origin_saga    | hop
-------------------+--------------------------------------+-------------------+-----
- OrderPlaced      | 4cfc7d9b-4889-479e-94b3-5dcd90eb37fc |                   |
- PaymentInitiated | streamrune:saga:fulfillment-o-100    | fulfillment-o-100 | 0
- PaymentCaptured  | streamrune:saga:fulfillment-o-100    | fulfillment-o-100 | 1
- StockReserved    | streamrune:saga:fulfillment-o-100    | fulfillment-o-100 | 0
- OrderConfirmed   | streamrune:saga:fulfillment-o-100    | fulfillment-o-100 | 0
+    event_type    |                   correlation_id                    |    origin_saga    | hop
+------------------+-----------------------------------------------------+-------------------+-----
+ OrderPlaced      | 4cfc7d9b-4889-479e-94b3-5dcd90eb37fc                |                   |
+ PaymentInitiated | streamrune:saga:order-fulfillment:fulfillment-o-100 | fulfillment-o-100 | 0
+ PaymentCaptured  | streamrune:saga:order-fulfillment:fulfillment-o-100 | fulfillment-o-100 | 1
+ StockReserved    | streamrune:saga:order-fulfillment:fulfillment-o-100 | fulfillment-o-100 | 0
+ OrderConfirmed   | streamrune:saga:order-fulfillment:fulfillment-o-100 | fulfillment-o-100 | 0
 ```
 
 `OrderPlaced` is the event of your request: it has no origin, and its correlation id is the one the filter generated because the `curl` sent none. The saga caused the four events after it: three through its own commands (hop 0), and `PaymentCaptured` through the process manager's continuation of `PaymentInitiated` (hop 1). They share the correlation id saga dispatch binds. A request cannot borrow it:
@@ -4933,7 +4945,7 @@ docker compose exec postgres psql -U postgres -d streamrune_ecommerce -c "
 ```bash
 curl -i -X POST http://localhost:8080/api/orders/o-100/cancel \
   -H "X-User-Id: c-1" -H "X-User-Role: CUSTOMER" \
-  -H "X-Correlation-Id: streamrune:saga:fulfillment-o-100" \
+  -H "X-Correlation-Id: streamrune:saga:order-fulfillment:fulfillment-o-100" \
   -H "Content-Type: application/json" -d '{"reason": "changed my mind"}'
 # HTTP/1.1 400
 # Content-Type: text/plain;charset=UTF-8
@@ -5320,7 +5332,7 @@ public List<Map<String, Object>> listSagas(@RequestParam(defaultValue = "50") in
 
 The `limit` (0 to 100, the most a page of the order list holds, 50 when the request names none; a value outside that is `400`) bounds the rows read on both sides, and it cuts the two roles' lists by different rules. For an `ADMIN` the statement returns the `limit` highest saga ids of every fulfillment saga. For anyone else `fulfillments` takes the limit too and reads no more than that many of the customer's orders, newest first (`newestByCustomer`, the filtered read of Chapter 8), so the scope holds the sagas of the customer's `limit` newest orders: a customer with thousands of orders reads `limit` rows, not all of them, and the statement returns those sagas, the highest saga id first. An order takes one of the `limit` places whether or not its saga has a row yet, so a customer's list can hold fewer than `limit` rows while older orders of theirs have sagas.
 
-`FULFILLMENT` is a constant of the controller, `SagaType.fromClass(OrderFulfillmentState.class)`: the type the saga store records the saga under, and the one the single read passes to `sagaStore.load`.
+`FULFILLMENT` is a constant of the controller, `OrderFulfillmentSaga.SAGA_TYPE`: the name the saga store records the saga under, and the one the single read passes to `sagaStore.load`.
 
 **What a customer reads.** The same row and the same state an `ADMIN` reads, for their own orders: the order id, their own customer id, the payment id (`"pay-" + orderId`, derived, not a card or account number), the lines and the total they ordered, and the fulfillment status. Nothing in a fulfillment saga's state belongs to anybody else, so nothing is cut from it. What stays with the `ADMIN` is everything that is not one order's saga: the dead letters, the faulted sagas and the recovery operations of Chapter 14, and the failure switch below.
 
@@ -5338,6 +5350,7 @@ import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.projections.access.FulfillmentSagaRows;
 import org.streamrune.ecommerce.projections.access.FulfillmentScope;
@@ -5356,7 +5369,7 @@ import org.streamrune.ecommerce.spring.config.PaymentGatewaySimulator;
 public class SagaController {
 
   /** The type the saga store records a fulfillment saga under: the list and the single read. */
-  private static final SagaType FULFILLMENT = SagaType.fromClass(OrderFulfillmentState.class);
+  private static final SagaType FULFILLMENT = OrderFulfillmentSaga.SAGA_TYPE;
 
   private final SagaStore sagaStore;
   private final PaymentGatewaySimulator paymentGateway;
@@ -5437,14 +5450,14 @@ Example response:
 [
   {
     "sagaId": "fulfillment-o-100",
-    "sagaType": "org.streamrune.ecommerce.commands.saga.OrderFulfillmentState",
+    "sagaType": "order-fulfillment",
     "status": "COMPLETED",
     "state": "{\"sagaId\": \"fulfillment-o-100\", \"orderId\": \"o-100\", ...}"
   }
 ]
 ```
 
-The `sagaType` field is the saga state class's fully-qualified name, the value `SagaType.fromClass` derives and the `saga_state.saga_type` column holds. The `state` field is the raw `state_json` column from the `saga_state` row, and `status` is the framework `SagaStatus` value persisted alongside it (`STARTED` while `AWAITING_PAYMENT`, `RUNNING` mid-flight, then `COMPLETED`, `COMPENSATED`, `FAILED`, or — if a poison event quarantined the saga — `FAULTED`). This list endpoint reads `status` directly off the row with a raw SQL query, so it always reflects the framework-owned value.
+The `sagaType` field is the saga's name, the value `OrderFulfillmentSaga.sagaType()` declares and the `saga_state.saga_type` column holds. The `state` field is the raw `state_json` column from the `saga_state` row, and `status` is the framework `SagaStatus` value persisted alongside it (`STARTED` while `AWAITING_PAYMENT`, `RUNNING` mid-flight, then `COMPLETED`, `COMPENSATED`, `FAILED`, or — if a poison event quarantined the saga — `FAULTED`). This list endpoint reads `status` directly off the row with a raw SQL query, so it always reflects the framework-owned value.
 
 **Fetch a single saga by id**, as an `ADMIN` or as the order's customer (`-H "X-User-Id: c-1" -H "X-User-Role: CUSTOMER"` returns the same body; any other customer gets `403`):
 
@@ -5464,7 +5477,7 @@ public ResponseEntity<OrderFulfillmentState> getSaga(@PathVariable String id) {
 }
 ```
 
-The load is type-scoped: it names the saga type the row must belong to (`FULFILLMENT`, that is `SagaType.fromClass(OrderFulfillmentState.class)`, the same value `SagaRunner` stamps on every row it creates) and returns empty both when no row exists and when the id belongs to a different saga type, so the endpoint answers `404` instead of deserializing another saga's state. `sagaStore.load(...)` returns `Optional<LoadedSaga<OrderFulfillmentState>>` — a `LoadedSaga` bundles the deserialized `state`, the framework-owned `status`, and the `version` CAS token together (see [What We Learned](#what-we-learned) below). This endpoint only cares about `state`, so it maps `LoadedSaga::state` straight through: the JSON response is the bare `OrderFulfillmentState` record — `fulfillmentStatus`, `orderId`, `paymentId`, `orderTotal`, and the order `lines` — with no wrapper. If you need the framework's `status` or `version` (for example to spot a `FAULTED` saga that the domain state's own `fulfillmentStatus` doesn't reflect), use the list endpoint above instead, which surfaces the `saga_state.status` column directly.
+The load is type-scoped: it names the saga type the row must belong to (`FULFILLMENT`, that is `OrderFulfillmentSaga.SAGA_TYPE`, the same value `SagaRunner` stamps on every row it creates) and returns empty both when no row exists and when the id belongs to a different saga type, so the endpoint answers `404` instead of deserializing another saga's state. `sagaStore.load(...)` returns `Optional<LoadedSaga<OrderFulfillmentState>>` — a `LoadedSaga` bundles the deserialized `state`, the framework-owned `status`, and the `version` CAS token together (see [What We Learned](#what-we-learned) below). This endpoint only cares about `state`, so it maps `LoadedSaga::state` straight through: the JSON response is the bare `OrderFulfillmentState` record — `fulfillmentStatus`, `orderId`, `paymentId`, `orderTotal`, and the order `lines` — with no wrapper. If you need the framework's `status` or `version` (for example to spot a `FAULTED` saga that the domain state's own `fulfillmentStatus` doesn't reflect), use the list endpoint above instead, which surfaces the `saga_state.status` column directly.
 
 **Inject a payment failure** (toggles `PaymentGatewaySimulator.failureInjected`):
 
@@ -5595,8 +5608,6 @@ public SagaTimeoutRunner<OrderFulfillmentState> orderFulfillmentTimeoutRunner(
       .decider(orderFulfillmentSaga)
       .sagaStore(sagaStore)
       .commandBus(commandBus)
-      // The saga runner stores its rows under the state class; the sweep selects by it.
-      .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
       .sagaRunner(orderFulfillmentSagaRunner)
       .pollInterval(pollInterval)
       .metrics(metrics.isResolvable() ? metrics.get() : StreamRuneMetrics.NOOP)

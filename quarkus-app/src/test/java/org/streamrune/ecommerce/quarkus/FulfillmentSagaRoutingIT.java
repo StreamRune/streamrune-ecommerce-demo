@@ -28,6 +28,7 @@ import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.domain.common.Money;
 import org.streamrune.ecommerce.domain.inventory.InventoryCommand;
@@ -51,9 +52,10 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * row records every event the runner hands its saga, so an untouched row is what shows that the
  * event was never routed there, whatever the saga would have made of it.
  *
- * <p>Saga dispatch binds a correlation id of its own, {@code streamrune:saga:<sagaId>}. A request
- * that sends an id with the {@code streamrune:} prefix is answered {@code 400} before any command
- * runs, so the second case finds no event stored and both rows untouched.
+ * <p>Saga dispatch binds a correlation id of its own, {@code
+ * streamrune:saga:order-fulfillment:<sagaId>}. A request that sends an id with the {@code
+ * streamrune:} prefix is answered {@code 400} before any command runs, so the second case finds no
+ * event stored and both rows untouched.
  *
  * <p><b>How the two sagas are kept waiting.</b> A fulfillment passes {@code AWAITING_PAYMENT} in
  * well under a second, so the test stores each saga's row in that state before the order is placed
@@ -70,7 +72,7 @@ class FulfillmentSagaRoutingIT {
 
   private static final ObjectMapper JSON = new ObjectMapper();
 
-  private static final SagaType FULFILLMENT = SagaType.fromClass(OrderFulfillmentState.class);
+  private static final SagaType FULFILLMENT = OrderFulfillmentSaga.SAGA_TYPE;
 
   private static final Money PRICE = new Money(new BigDecimal("9.99"), "USD");
 
@@ -195,7 +197,7 @@ class FulfillmentSagaRoutingIT {
               "/api/orders/" + aliceOrder + "/cancel",
               alice,
               "CUSTOMER",
-              "streamrune:saga:" + bobSaga.value(),
+              "streamrune:saga:order-fulfillment:" + bobSaga.value(),
               CANCEL_BODY);
 
       assertThat(refused.statusCode()).isEqualTo(400);

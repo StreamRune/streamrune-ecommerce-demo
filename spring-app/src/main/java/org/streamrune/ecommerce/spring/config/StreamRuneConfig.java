@@ -28,7 +28,6 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.ProjectionName;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.upcasting.EventUpcaster;
@@ -598,14 +597,16 @@ public class StreamRuneConfig {
   }
 
   /**
-   * Replays dead-lettered commands. Registers the same five sealed command roots the command bus
-   * routes to deciders, so any command of the five aggregates resolves: a dead-letter entry names
-   * the CONCRETE command class, and {@code registerCommand} expands a sealed root into every
-   * command it permits. In a GraalVM native image that expansion reads {@code
-   * getPermittedSubclasses()}, which works only for a root registered for reflection — {@link
-   * EcommerceNativeHints} registers the roots through {@code
-   * StreamRuneRuntimeHints.registerDomainPackages}. A root the image cannot expand makes {@code
-   * registerCommand} refuse to start the app instead of registering the root alone.
+   * Replays dead-lettered commands. A dead-letter entry stores the command's name, {@code
+   * ShipOrder} or {@code ReserveStock}, and the runner reads it back through the registry of the
+   * {@link #commandBus} it replays on: the names the bus derives from its five sealed command
+   * roots, one per concrete command, the simple class name by default. An entry under a name no
+   * command answers to stays in the queue, counts no attempt and is reported ({@code
+   * streamrune.dlq.unknown_command_type}). In a GraalVM native image the bus reads {@code
+   * getPermittedSubclasses()} of every root when it is built, which works only for a root
+   * registered for reflection — {@link EcommerceNativeHints} registers the roots through {@code
+   * StreamRuneRuntimeHints.registerDomainPackages}; a root the image cannot expand stops the bus
+   * from being built.
    *
    * <p>The runner reads the entries with the same kind of mapper the {@link #commandBus} writes
    * them with, so the {@code @Encrypted} fields decrypt to the original values. A plain mapper
@@ -644,11 +645,6 @@ public class StreamRuneConfig {
             .deadLetterQueue(dlq)
             .commandBus(commandBus)
             .objectMapper(DeadLetterRetryRunner.createObjectMapper(cryptoEngine))
-            .registerCommand(ProductCommand.class)
-            .registerCommand(OrderCommand.class)
-            .registerCommand(CustomerCommand.class)
-            .registerCommand(PaymentCommand.class)
-            .registerCommand(InventoryCommand.class)
             // The policy and the window the command bus answers a keyed re-send by.
             .policy(DeadLetterRetryPolicy.DEFAULT)
             // The window the inbox sweeper prunes with: a keyed entry older than it is refused.
@@ -800,8 +796,6 @@ public class StreamRuneConfig {
             .decider(orderFulfillmentSaga)
             .sagaStore(sagaStore)
             .commandBus(commandBus)
-            // The saga runner stores its rows under the state class; the sweep selects by it.
-            .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
             .sagaRunner(orderFulfillmentSagaRunner)
             .pollInterval(pollInterval)
             .metrics(metrics.getIfAvailable(() -> StreamRuneMetrics.NOOP))

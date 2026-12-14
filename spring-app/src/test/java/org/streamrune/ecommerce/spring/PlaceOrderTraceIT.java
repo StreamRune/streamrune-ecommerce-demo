@@ -59,8 +59,7 @@ class PlaceOrderTraceIT extends AbstractIntegrationTest {
       Set.of(
           "prod-widget", "prod-gadget", "prod-doohickey", "cust-alice", "cust-bob", "order-seed-1");
 
-  private static final String SAGA_SPAN_PREFIX =
-      "saga/org.streamrune.ecommerce.commands.saga.OrderFulfillmentState/";
+  private static final String SAGA_SPAN_PREFIX = "saga/order-fulfillment/";
 
   @Autowired private RecordedSpans recorded;
 

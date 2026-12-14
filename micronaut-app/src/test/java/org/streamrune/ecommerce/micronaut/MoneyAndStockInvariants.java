@@ -25,8 +25,7 @@ final class MoneyAndStockInvariants {
 
   private static final Path CHECKS = Path.of("../scripts/money-and-stock-invariants.sql");
 
-  private static final String SAGA_TYPE =
-      "org.streamrune.ecommerce.commands.saga.OrderFulfillmentState";
+  private static final String SAGA_TYPE = "order-fulfillment";
 
   /**
    * How many fulfillment sagas of the prefix's orders have not ended, plus how many of the four

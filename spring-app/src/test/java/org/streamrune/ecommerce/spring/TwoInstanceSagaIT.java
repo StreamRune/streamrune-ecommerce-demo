@@ -38,8 +38,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.streamrune.core.metrics.MetricNames;
 import org.streamrune.core.subscription.LeaseRole;
-import org.streamrune.core.types.SagaType;
-import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.runtime.PollingEventSubscription;
 import org.streamrune.spring.StreamRuneHealthIndicator;
 
@@ -162,7 +161,7 @@ class TwoInstanceSagaIT {
    */
   private static final String SAGA_COMMAND_DELAY_MAX = "750ms";
 
-  private static final String SAGA_TYPE = SagaType.fromClass(OrderFulfillmentState.class).value();
+  private static final String SAGA_TYPE = OrderFulfillmentSaga.SAGA_TYPE.value();
 
   private final HttpClient http =
       HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();

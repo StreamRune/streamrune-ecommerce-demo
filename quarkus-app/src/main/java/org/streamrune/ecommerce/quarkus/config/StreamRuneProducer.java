@@ -30,7 +30,6 @@ import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.AggregateId;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.upcasting.EventUpcaster;
 import org.streamrune.crypto.postgres.PostgresCryptoEngine;
@@ -83,6 +82,7 @@ import org.streamrune.runtime.DeciderRegistration;
 import org.streamrune.runtime.SagaDeadLetterReplayer;
 import org.streamrune.runtime.SagaRunner;
 import org.streamrune.runtime.SagaTimeoutRunner;
+import org.streamrune.runtime.VirtualThreadCommandBus;
 import org.streamrune.runtime.gdpr.ForgetSubjectService;
 
 /**
@@ -555,16 +555,18 @@ public class StreamRuneProducer {
 
   /**
    * Replaces the framework's {@code @DefaultBean} {@link DeadLetterRetryRunner} with the demo's own
-   * retry policy (5 attempts, 60 s initial backoff, 60 s poll). It registers the same five sealed
-   * command roots the decider registrations above route, so a dead-lettered command of any
-   * aggregate resolves: a dead-letter entry names the CONCRETE command class, and {@code
-   * registerCommand} expands a sealed root into every command it permits. In a GraalVM native image
-   * that expansion reads {@code getPermittedSubclasses()}, which the image answers only for a root
-   * registered for reflection: the five roots are {@code {"type": ...}} entries in {@code
+   * retry policy (5 attempts, 60 s initial backoff, 60 s poll). A dead-letter entry stores the
+   * command's name, {@code ShipOrder} or {@code ReserveStock}, and the runner reads it back through
+   * the registry of the framework's {@link VirtualThreadCommandBus} it replays on: the names the
+   * bus derives from the five sealed command roots of the decider registrations above, one per
+   * concrete command, the simple class name by default. An entry under a name no command answers to
+   * stays in the queue, counts no attempt and is reported ({@code
+   * streamrune.dlq.unknown_command_type}). In a GraalVM native image the bus reads {@code
+   * getPermittedSubclasses()} of every root when it is built, which the image answers only for a
+   * root registered for reflection: the five roots are {@code {"type": ...}} entries in {@code
    * META-INF/native-image/org.streamrune.ecommerce/quarkus-app/reachability-metadata.json}
    * (registering their records alone is not enough, and neither is {@code @RegisterForReflection}
-   * on the roots). A root the image cannot expand makes {@code registerCommand} refuse to start the
-   * app instead of registering the root alone.
+   * on the roots). A root the image cannot expand stops the bus from being built.
    *
    * <p>Because the application supplies this bean, the framework's {@code StreamRuneLifecycle}
    * neither builds its own runner nor starts this one: {@link EcommerceSubscriptionLifecycle}
@@ -596,7 +598,7 @@ public class StreamRuneProducer {
   @Singleton
   public DeadLetterRetryRunner deadLetterRetryRunner(
       DeadLetterQueue dlq,
-      CommandBus commandBus,
+      VirtualThreadCommandBus commandBus,
       PostgresCryptoEngine cryptoEngine,
       StreamRuneQuarkusProperties properties,
       Instance<StreamRuneMetrics> metrics,
@@ -606,11 +608,6 @@ public class StreamRuneProducer {
         .deadLetterQueue(dlq)
         .commandBus(commandBus)
         .objectMapper(DeadLetterRetryRunner.createObjectMapper(cryptoEngine))
-        .registerCommand(ProductCommand.class)
-        .registerCommand(OrderCommand.class)
-        .registerCommand(CustomerCommand.class)
-        .registerCommand(PaymentCommand.class)
-        .registerCommand(InventoryCommand.class)
         // The policy of streamrune.dead-letter.*, which the framework builds its command bus with.
         .policy(
             new DeadLetterRetryPolicy(
@@ -732,8 +729,6 @@ public class StreamRuneProducer {
         .decider(orderFulfillmentSaga)
         .sagaStore(sagaStore)
         .commandBus(commandBus)
-        // The saga runner stores its rows under the state class; the sweep selects by it.
-        .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
         .sagaRunner(orderFulfillmentSagaRunner)
         .pollInterval(pollInterval)
         .metrics(metrics.isResolvable() ? metrics.get() : StreamRuneMetrics.NOOP)

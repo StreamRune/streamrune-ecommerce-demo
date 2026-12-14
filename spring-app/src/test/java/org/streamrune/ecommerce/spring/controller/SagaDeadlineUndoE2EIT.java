@@ -28,7 +28,6 @@ import org.streamrune.core.EventStore;
 import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.subscription.LeaseRole;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.domain.common.Money;
@@ -268,7 +267,6 @@ class SagaDeadlineUndoE2EIT {
         SagaTimeoutRunner.<OrderFulfillmentState>builder()
             .decider(new OrderFulfillmentSaga(TIMEOUT))
             .sagaStore(context.getBean(SagaStore.class))
-            .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
             .commandBus(context.getBean(VirtualThreadCommandBus.class))
             .clock(Clock.fixed(Instant.now().plus(TIMEOUT).plusSeconds(60), ZoneOffset.UTC))
             .sagaRunner(context.getBean("orderFulfillmentSagaRunner", SagaRunner.class))

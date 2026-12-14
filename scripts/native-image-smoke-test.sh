@@ -209,18 +209,19 @@ pg_sql() {
 }
 
 dlq_sealed_root_replay_smoke() {
-  # Sealed command-root probe. The dead-letter retry runner is given sealed ROOTS
-  # (registerCommand(InventoryCommand.class), ...) and expands each into the commands it permits
-  # with Class#getPermittedSubclasses(), because a dead-letter entry names the CONCRETE command
-  # class. A native image answers that call only for a root registered for reflection; for any
-  # other sealed root it reports isSealed() == true with NO permitted subclasses, and the framework
-  # refuses such a root at startup. This proves the expansion in the binary: dead-letter a
-  # ReceiveShipment (registered only through its root, InventoryCommand), replay it through the
-  # admin endpoint, and require the replay to have run — the entry is discarded and the inventory
-  # stream holds the ShipmentReceived event. An unresolved type would answer 200 too, but leave the
-  # entry in place with a failed attempt and no event. The entry carries an idempotency key, as one
-  # the bus writes for a keyed request does: the inbox deduplicates its replay, so a plain retry
-  # replays it (an unkeyed entry answers 409 until the operator adds ?force=true).
+  # Sealed command-root probe. The command bus names every command of its deciders' sealed ROOTS
+  # (InventoryCommand, ...) when it is built, expanding each with Class#getPermittedSubclasses(),
+  # and the dead-letter retry runner reads an entry's command name (ReceiveShipment) back through
+  # the bus's names. A native image answers that call only for a root registered for reflection;
+  # for any other sealed root it reports isSealed() == true with NO permitted subclasses, and the
+  # framework refuses such a root at startup. This proves the expansion in the binary: dead-letter
+  # a ReceiveShipment (named only through its root, InventoryCommand), replay it through the admin
+  # endpoint, and require the replay to have run — the entry is discarded and the inventory stream
+  # holds the ShipmentReceived event. An unknown name would answer 503 UNKNOWN_COMMAND_TYPE and
+  # leave the entry in place; a root the image cannot walk stops the binary at startup. The entry
+  # carries an idempotency key, as one the bus writes for a keyed request does: the inbox
+  # deduplicates its replay, so a plain retry replays it (an unkeyed entry answers 409 until the
+  # operator adds ?force=true).
   local base="$1"
   local pid="dlq-smoke-$$-$(date +%s)"
   local cid="$pid-cmd"
@@ -230,7 +231,7 @@ dlq_sealed_root_replay_smoke() {
         aggregate_id, error_type, error_message, attempts, first_attempt_at, user_id,
         idempotency_key)
       VALUES ('$cid',
-        'org.streamrune.ecommerce.domain.inventory.InventoryCommand\$ReceiveShipment',
+        'ReceiveShipment',
         '{\"productId\":\"$pid\",\"quantity\":7}', 'inventory', '$pid',
         'java.lang.IllegalStateException', 'native smoke probe', 3, NOW(), 'smoke',
         'smoke|$cid')" >/dev/null; then
@@ -269,7 +270,7 @@ dlq_sealed_root_replay_smoke() {
     echo "  ✗ GET /api/events/inventory/$pid did not return the typed stream: $body"
     return 1
   fi
-  echo "  ✓ Dead-lettered InventoryCommand\$ReceiveShipment resolved through its sealed root and replayed."
+  echo "  ✓ Dead-lettered ReceiveShipment resolved through its sealed root and replayed."
   return 0
 }
 
@@ -383,12 +384,12 @@ saga_origin_smoke() {
       || ' ' || (metadata->>'correlationId')
       FROM event_stream WHERE aggregate_type = 'payment' AND aggregate_id = 'pay-$oid'
         AND event_type = 'PaymentCaptured'")
-  if [ "$origin" != "fulfillment-$oid hop 1 streamrune:saga:fulfillment-$oid" ]; then
+  if [ "$origin" != "fulfillment-$oid hop 1 streamrune:saga:order-fulfillment:fulfillment-$oid" ]; then
     echo "  ✗ PaymentCaptured does not carry the saga's origin one hop on (got: ${origin:-none})."
     return 1
   fi
 
-  code=$(curl -s -o /dev/null -w '%{http_code}' -H "X-Correlation-Id: streamrune:saga:fulfillment-$oid" \
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H "X-Correlation-Id: streamrune:saga:order-fulfillment:fulfillment-$oid" \
     "$base/api/products")
   if [ "$code" != "400" ]; then
     echo "  ✗ A request with a reserved X-Correlation-Id was answered $code, not 400."

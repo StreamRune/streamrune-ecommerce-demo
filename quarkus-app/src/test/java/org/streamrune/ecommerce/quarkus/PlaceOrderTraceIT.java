@@ -59,8 +59,7 @@ class PlaceOrderTraceIT {
 
   private static final AttributeKey<String> SAGA_ID = AttributeKey.stringKey("streamrune.saga.id");
 
-  private static final String SAGA_STEP =
-      "saga/org.streamrune.ecommerce.commands.saga.OrderFulfillmentState/step";
+  private static final String SAGA_STEP = "saga/order-fulfillment/step";
 
   @Inject RecordedSpans recorded;
 

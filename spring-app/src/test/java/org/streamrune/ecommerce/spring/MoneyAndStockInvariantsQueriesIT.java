@@ -251,8 +251,8 @@ class MoneyAndStockInvariantsQueriesIT {
                 "forward command stored after its saga's compensation",
                 List.of(),
                 List.of(
-                    new Command("saga:fulfillment-q-9:episode:1:comp:0"),
-                    new Command("saga:fulfillment-q-9:500:0"))))
+                    new Command("saga:order-fulfillment:fulfillment-q-9:episode:1:comp:0"),
+                    new Command("saga:order-fulfillment:fulfillment-q-9:500:0"))))
         .map(c -> Arguments.of(c.name(), c));
   }
 
@@ -291,20 +291,21 @@ class MoneyAndStockInvariantsQueriesIT {
     insert(order("q-ok-2", "OrderShipped", lines("p-ok-2")));
     insert(stock("p-ok-2", "ReservationConfirmed", "q-ok-2", 1));
     // A fulfillment saga whose forward commands all came before its compensation.
-    insert(new Command("saga:fulfillment-q-ok-3:3:0"));
-    insert(new Command("saga:fulfillment-q-ok-3:episode:1:comp:0"));
+    insert(new Command("saga:order-fulfillment:fulfillment-q-ok-3:3:0"));
+    insert(new Command("saga:order-fulfillment:fulfillment-q-ok-3:episode:1:comp:0"));
     // A saga on the streams its commands share with others: the order stream holds an event
     // before its forward command and the compensation's event after it; the product stream holds
     // the forward command's event and then one stored after the compensation.
     insert(order("q-ok-5", "OrderPlaced", placed("p-ok-5")));
     insert(
-        new Command("saga:fulfillment-q-ok-5:6:0"), stock("p-ok-5", "StockReserved", "q-ok-5", 1));
+        new Command("saga:order-fulfillment:fulfillment-q-ok-5:6:0"),
+        stock("p-ok-5", "StockReserved", "q-ok-5", 1));
     insert(
-        new Command("saga:fulfillment-q-ok-5:episode:1:comp:0"),
+        new Command("saga:order-fulfillment:fulfillment-q-ok-5:episode:1:comp:0"),
         order("q-ok-5", "OrderCancelled", lines("p-ok-5")));
     insert(stock("p-ok-5", "StockReleased", "q-ok-5", 1));
     // A forward command that stored no event has no offset to place: not reported.
-    insert(new Command("saga:fulfillment-q-ok-3:4:0", 0));
+    insert(new Command("saga:order-fulfillment:fulfillment-q-ok-3:4:0", 0));
     // An order the inventory refused: nothing reserved, cancelled and refunded.
     insert(order("q-ok-4", "OrderPlaced", placed("p-ok-4", 3)));
     insert(payment("q-ok-4", "PaymentCaptured"));
@@ -359,8 +360,8 @@ class MoneyAndStockInvariantsQueriesIT {
     insert(order("q-n5", "OrderConfirmed", "{}"));
     insert(order("q-n5", "OrderShipped", placed("p-n5", 3)));
     insert(stock("p-n5", "ReservationConfirmed", "q-n5", 3));
-    insert(new Command("saga:fulfillment-q-n5:2:0"));
-    insert(new Command("saga:fulfillment-q-n5:episode:1:comp:0"));
+    insert(new Command("saga:order-fulfillment:fulfillment-q-n5:2:0"));
+    insert(new Command("saga:order-fulfillment:fulfillment-q-n5:episode:1:comp:0"));
 
     insert(
         order(

@@ -31,6 +31,7 @@ import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.Version;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.domain.common.Money;
 import org.streamrune.ecommerce.domain.inventory.InventoryEvent;
@@ -60,7 +61,7 @@ class SagaRecoveryAdminIT {
   /** Longer than the app's inbox retention window ({@code streamrune.inbox.retention-max-age}). */
   private static final Duration OLDER_THAN_THE_INBOX_WINDOW = Duration.ofDays(8);
 
-  private static final SagaType SAGA_TYPE = SagaType.fromClass(OrderFulfillmentState.class);
+  private static final SagaType SAGA_TYPE = OrderFulfillmentSaga.SAGA_TYPE;
 
   @Inject @All List<SagaRunner<?>> sagaRunners;
   @Inject SagaStore sagaStore;
@@ -339,7 +340,7 @@ class SagaRecoveryAdminIT {
                     Version.initial().next(),
                     TestEventTypes.simpleName(InventoryEvent.StockReserved.class),
                     event,
-                    SagaEnvelopes.metadataCausedBy(OrderFulfillmentState.class, sagaId))),
+                    SagaEnvelopes.metadataCausedBy(OrderFulfillmentSaga.SAGA_TYPE, sagaId))),
             Version.initial());
     return result.globalOffsets().getFirst();
   }

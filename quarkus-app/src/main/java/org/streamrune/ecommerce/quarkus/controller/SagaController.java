@@ -11,6 +11,7 @@ import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.projections.access.FulfillmentSagaRows;
 import org.streamrune.ecommerce.projections.access.FulfillmentScope;
@@ -30,7 +31,7 @@ import org.streamrune.quarkus.StreamRuneRequestContextHolder;
 public class SagaController {
 
   /** The type the saga store records a fulfillment saga under: the list and the single read. */
-  private static final SagaType FULFILLMENT = SagaType.fromClass(OrderFulfillmentState.class);
+  private static final SagaType FULFILLMENT = OrderFulfillmentSaga.SAGA_TYPE;
 
   @Inject SagaStore sagaStore;
   @Inject PaymentGatewaySimulator paymentGateway;
