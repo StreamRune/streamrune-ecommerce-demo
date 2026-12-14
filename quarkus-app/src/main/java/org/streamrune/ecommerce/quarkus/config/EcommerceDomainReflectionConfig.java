@@ -2,6 +2,7 @@ package org.streamrune.ecommerce.quarkus.config;
 
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.streamrune.ecommerce.commands.integration.EcommerceIntegrationEventMapper;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentDetail;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.domain.common.Money;
 import org.streamrune.ecommerce.domain.customer.CustomerCommand;
@@ -85,6 +86,7 @@ import org.streamrune.ecommerce.queries.query.ListProducts;
       OrderEvent.OrderShipped.class,
       OrderEvent.OrderDelivered.class,
       OrderEvent.OrderCancelled.class,
+      OrderEvent.OrderCancellationReapplied.class,
       OrderEvent.OrderLine.class,
       OrderState.class,
       OrderStatus.class,
@@ -136,6 +138,7 @@ import org.streamrune.ecommerce.queries.query.ListProducts;
 
       // ── saga ─────────────────────────────────────────────────────────────────
       OrderFulfillmentState.class,
+      OrderFulfillmentDetail.class,
       OrderFulfillmentStatus.class,
 
       // ── query view DTOs ───────────────────────────────────────────────────────

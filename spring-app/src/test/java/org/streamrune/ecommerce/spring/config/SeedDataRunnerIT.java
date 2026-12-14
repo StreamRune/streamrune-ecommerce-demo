@@ -4,12 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.http.MediaType;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.StreamId;
+import org.streamrune.ecommerce.domain.customer.CustomerCommand;
 import org.streamrune.ecommerce.domain.customer.CustomerState;
 import org.streamrune.ecommerce.domain.inventory.InventoryState;
 import org.streamrune.ecommerce.domain.order.OrderState;
@@ -20,6 +26,7 @@ import org.streamrune.ecommerce.spring.AbstractIntegrationTest;
  * The seed is applied once per database, however often the application starts on it. The runner
  * already ran when this test's application context started; running it again must add nothing.
  */
+@ExtendWith(OutputCaptureExtension.class)
 class SeedDataRunnerIT extends AbstractIntegrationTest {
 
   @Autowired SeedDataRunner seedDataRunner;
@@ -52,5 +59,47 @@ class SeedDataRunnerIT extends AbstractIntegrationTest {
     seedDataRunner.run(null);
 
     assertThat(seedEvents()).hasSize(9).allSatisfy((stream, n) -> assertThat(n).isEqualTo(1L));
+  }
+
+  /**
+   * A seed customer who was forgotten is not registered again. The test forgets a customer of its
+   * own rather than {@code cust-bob}, whom other tests of the shared context read, and hands the
+   * runner that customer's registration.
+   */
+  @Test
+  void aForgottenCustomerIsNotRegisteredAgain(CapturedOutput output) {
+    String id = "cust-seed-" + UUID.randomUUID();
+    client
+        .post()
+        .uri("/api/customers")
+        .header("X-User-Role", "CUSTOMER")
+        .header("X-User-Id", id)
+        .contentType(MediaType.APPLICATION_JSON)
+        .bodyValue(
+            """
+            {"customerId": "%s", "name": "Seed Test", "email": "seed@example.com",
+             "address": "1 Seed Lane", "phone": "555-0199"}"""
+                .formatted(id))
+        .exchange()
+        .expectStatus()
+        .is2xxSuccessful();
+    client
+        .post()
+        .uri("/api/customers/" + id + "/forget")
+        .header("X-User-Role", "ADMIN")
+        .header("X-User-Id", "admin-1")
+        .exchange()
+        .expectStatus()
+        .isOk();
+
+    int applied =
+        seedDataRunner.registerCustomer(
+            new CustomerCommand.RegisterCustomer(
+                id, "Seed Test", "seed@example.com", "1 Seed Lane", "555-0199"));
+
+    assertThat(applied).isZero();
+    assertThat(count(CustomerState.TYPE, id, "CustomerRegistered")).isEqualTo(1L);
+    assertThat(output.getOut()).contains("Seed data skipped: customer already registered: " + id);
+    assertThat(output.getOut()).doesNotContain("Seed command RegisterCustomer failed");
   }
 }

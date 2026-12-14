@@ -83,6 +83,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.ecommerce.domain.common.Money;
 import org.streamrune.ecommerce.domain.customer.CustomerCommand;
+import org.streamrune.ecommerce.domain.customer.CustomerState;
 import org.streamrune.ecommerce.domain.inventory.InventoryCommand;
 import org.streamrune.ecommerce.domain.inventory.InventoryState;
 import org.streamrune.ecommerce.domain.order.OrderCommand;
@@ -93,11 +94,12 @@ import org.streamrune.runtime.VirtualThreadCommandBus;
  * Seeds the demo data at startup: three products, their opening stock in the inventory, two
  * customers and one order.
  *
- * <p>Seeding is idempotent, one command at a time. A product, a customer and an order are each
- * created by a command its decider refuses when the aggregate already exists, so on a later start
- * those commands are skipped. The opening stock is received only while the product's inventory
- * stream is empty. A start that was interrupted halfway is therefore completed by the next one, and
- * a complete seed is never applied twice.
+ * <p>Seeding is idempotent, one command at a time. A product and an order are each created by a
+ * command its decider refuses when the aggregate already exists, so on a later start those commands
+ * are skipped. A customer is registered, and the opening stock received, only while the customer's
+ * or the product's inventory stream is empty: a seeded customer who was forgotten since is not
+ * registered again. A start that was interrupted halfway is therefore completed by the next one,
+ * and a complete seed is never applied twice.
  */
 @Component
 public class SeedDataRunner implements ApplicationRunner {
@@ -163,11 +165,11 @@ public class SeedDataRunner implements ApplicationRunner {
 
     // Customers (encrypted PII)
     applied +=
-        dispatch(
+        registerCustomer(
             new CustomerCommand.RegisterCustomer(
                 "cust-alice", "Alice Johnson", "alice@example.com", "123 Main St", "+1-555-0101"));
     applied +=
-        dispatch(
+        registerCustomer(
             new CustomerCommand.RegisterCustomer(
                 "cust-bob", "Bob Smith", "bob@example.com", "456 Oak Ave", "+1-555-0102"));
 
@@ -204,6 +206,26 @@ public class SeedDataRunner implements ApplicationRunner {
   }
 
   /**
+   * Registers a seed customer once: only while the customer's stream is empty. A customer who was
+   * registered is refused by the decider, but a forgotten one is not: the decider leaves that
+   * refusal to the key store, which never issues a key for an erased subject again, so the command
+   * would fail at the append. The stream says both, and it outlives the key.
+   */
+  int registerCustomer(CustomerCommand.RegisterCustomer command) {
+    try {
+      StreamId stream = StreamId.of(CustomerState.TYPE, AggregateId.of(command.customerId()));
+      if (!eventStore.load(stream).events().isEmpty()) {
+        LOG.info("Seed data skipped: customer already registered: {}", command.customerId());
+        return 0;
+      }
+    } catch (RuntimeException e) {
+      LOG.warn("Seed customer {} failed: {}", command.customerId(), e.toString());
+      return 0;
+    }
+    return dispatch(command);
+  }
+
+  /**
    * Receives a product's opening stock once. {@code ReceiveShipment} adds to the stock every time
    * it runs and no decider rule can tell the opening shipment from a later one, so the runner
    * dispatches it only while the product's inventory stream is still empty.
@@ -229,7 +251,8 @@ public class SeedDataRunner implements ApplicationRunner {
 
 The runner must not seed twice: the database outlives the application (the `pgdata` volume in `docker-compose.yml`), and every later start runs it again. It relies on two things, one command at a time:
 
-- **Products, customers and the order** are created by commands whose deciders refuse an id that already exists (the creation guards from chapters 2, 6 and 8). On a later start `dispatch` catches that `DomainException`, logs `Seed data skipped: Product already exists: prod-widget`, and moves on. The refused command went through the same bus as any other, so the audit log gains a `FAILURE` row for it on every restart — an honest record of a command that was sent and refused.
+- **Products and the order** are created by commands whose deciders refuse an id that already exists (the creation guards from chapters 2 and 8). On a later start `dispatch` catches that `DomainException`, logs `Seed data skipped: Product already exists: prod-widget`, and moves on. The refused command went through the same bus as any other, so the audit log gains a `FAILURE` row for it on every restart — an honest record of a command that was sent and refused.
+- **The customers** are registered only while the customer's stream is empty, which `registerCustomer` checks first. The decider of chapter 6 refuses a customer who is registered, but not one who was forgotten: chapter 7 leaves that refusal to the key store, which never issues a key for an erased subject again, so the `RegisterCustomer` of a forgotten `cust-bob` would fail at the append on every restart. The stream outlives the key, so the runner logs `Seed data skipped: customer already registered: cust-bob` and moves on, and nothing is sent. Reading the stream of a forgotten customer decrypts its fields to `[REDACTED]`, which the framework's `CryptoShreddingModule` reports with a `WARN` that names the subject by a hash of its id (`decrypt fell back to "[REDACTED]"`) and counts in the `streamrune.crypto.subject_redacted` metric, as on any read of that stream: expected for an erased subject, and a sign of a failing key store when it rises for many.
 - **The opening stock** has no such guard. `ReceiveShipment` is a command that is supposed to succeed every time — that is how a shop restocks — so a second run would add another 100 widgets. `receiveOpeningStock` therefore looks at the product's inventory stream first and dispatches the shipment only while that stream is empty.
 
 Because each command is skipped on its own evidence, a start that was interrupted halfway (say, after the products but before the customers) is completed by the next one, and a complete seed is never applied twice. When nothing was left to do, the runner logs `Seed data skipped (already exists)`; otherwise `Demo data seeded (9 commands)` with the number it applied. A command that fails for any other reason is logged as a warning and does not stop the application.
@@ -267,7 +290,7 @@ Open `http://localhost:3000` in your browser. The Dashboard page loads with four
 >
 > `SeedDataRunner` (`spring-app/src/main/java/org/streamrune/ecommerce/spring/config/SeedDataRunner.java`) is a Spring `ApplicationRunner` that runs once during startup. It dispatches commands through the `VirtualThreadCommandBus` to create three products (`prod-widget` Widget $19.99, `prod-gadget` Gadget $49.99, `prod-doohickey` Doohickey $9.99), their initial inventory shipments (100 / 50 / 200 units), two customers (`cust-alice` Alice Johnson and `cust-bob` Bob Smith), and one seed order (`order-seed-1`) for Alice containing two widgets and one gadget.
 >
-> On subsequent startups the deciders refuse the creation commands (`DomainException`, e.g. `Product already exists: prod-widget`), the runner finds the inventory streams already stocked, and it logs `Seed data skipped (already exists)` without appending anything. With the tracing of Chapter 15 on, each such start shows six refused commands in Jaeger — three `command/CreateProduct`, two `command/RegisterCustomer` and one `command/PlaceOrder` — each with `streamrune.command.rejection.type=org.streamrune.core.DomainException` and no error: a refusal is the domain's answer, not a failed span. With two backends on one database, the one that starts second shows them on its first start. All seed data flows through the full interceptor chain — audit, authorization, validation, and circuit breaker — so it appears in the audit log and produces events visible in the Event Explorer.
+> On subsequent startups the deciders refuse the creation commands of the products and the order (`DomainException`, e.g. `Product already exists: prod-widget`), the runner finds the customers' streams and the inventory streams already there and sends nothing for them, and it logs `Seed data skipped (already exists)` without appending anything. With the tracing of Chapter 15 on, each such start shows four refused commands in Jaeger — three `command/CreateProduct` and one `command/PlaceOrder` — each with `streamrune.command.rejection.type=org.streamrune.core.DomainException` and no error: a refusal is the domain's answer, not a failed span. With two backends on one database, the one that starts second shows them on its first start. All seed data flows through the full interceptor chain — audit, authorization, validation, and circuit breaker — so it appears in the audit log and produces events visible in the Event Explorer.
 
 If you are running the demo manually (not via Docker Compose), seed data is created on the first `./gradlew :spring-app:bootRun` against a database that does not hold it yet.
 
@@ -447,7 +470,7 @@ curl -s -X POST http://localhost:8080/api/orders/ord-2/cancel \
   -d '{"reason": "changed my mind"}'
 ```
 
-The cancellation is one `OrderCancelled`, and every `OrderCancelled` is undone by the order cancellation process manager (Chapter 11): it releases the stock of each line and cancels the payment, which refunds a captured payment in full. Watch both in the payment stream and in the inventory stream (the Event Explorer page shows the same streams):
+The cancellation is one `OrderCancelled`, and every cancellation is undone by the order cancellation process manager (Chapter 11): it releases the stock of each line and cancels the payment, which refunds a captured payment in full. Watch both in the payment stream and in the inventory stream (the Event Explorer page shows the same streams):
 
 ```bash
 curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" \
@@ -2075,8 +2098,8 @@ The counts differ from run to run — which backend leads, how long the takeover
 
 **What the invariant queries check.** `scripts/money-and-stock-invariants.sql` holds nine `SELECT` statements. Each returns one row per inconsistency — the columns `violation` (what it checks, in words), `order_id` and `detail` — and none once the run is quiet. The script pipes the file to `psql`, and the three apps' integration tests and `TwoInstanceSagaIT` run the same file over their databases, keeping the rows whose `order_id` starts with the test's own prefix, because a shared test database also holds orders other test classes left inconsistent on purpose. Each statement reads the event log (`event_stream`) and, for the last, the command inbox:
 
-1. **A cancelled order with its payment captured and not refunded.** It counts the `PaymentCaptured` and the `PaymentRefunded` events of the order's payment, `pay-<orderId>`, for every order with an `OrderCancelled`. It is empty because every `OrderCancelled` — a customer's, an `ADMIN`'s or the saga's compensation — starts the undo of the order (Chapter 11, Step 5c), whose `CancelPayment` refunds a captured payment, and a capture that is recorded after a void or a failure is refunded in the same append.
-2. **A cancelled order still holding stock.** For every order with an `OrderCancelled` it adds up, per product, what the inventory stream reserved for the order and subtracts what it released or committed; a sum other than zero is a row. It is empty because the undo sends `ReleaseStock` for every line, and a reservation stored after an earlier cancellation's undo ran is released by the undo of the next `OrderCancelled`, which the saga's compensation always produces.
+1. **A cancelled order with its payment captured and not refunded.** It counts the `PaymentCaptured` and the `PaymentRefunded` events of the order's payment, `pay-<orderId>`, for every order with an `OrderCancelled`. It is empty because every cancellation — a customer's, an `ADMIN`'s or the saga's compensation, the order's `OrderCancelled` or a later `OrderCancellationReapplied` — starts the undo of the order (Chapter 11, Step 5c), whose `CancelPayment` refunds a captured payment, and a capture that is recorded after a void or a failure is refunded in the same append.
+2. **A cancelled order still holding stock.** For every order with an `OrderCancelled` it adds up, per product, what the inventory stream reserved for the order and subtracts what it released or committed; a sum other than zero is a row. It is empty because the undo sends `ReleaseStock` for every line, and a reservation stored after an earlier cancellation's undo ran is released by the undo of the next cancellation, the `OrderCancellationReapplied` the saga's compensation always produces when the order was cancelled first.
 3. **Stock reserved twice for one order at one product, or released or committed beyond its reservation.** It groups the order's stock events per product. It is empty because the inventory aggregate holds one reservation per order and product, and a release or a confirmation acts only on that reservation and stores nothing when it is not there — a second release, or a release after the shipment, changes nothing.
 4. **Stock reserved for an order after the inventory refused it.** It joins each `StockReservationRefused` with a later `StockReserved` of the same order at the same product. It is empty because the refusal is final for the order at that product: the inventory keeps the refused orders in its state, so a reservation request that arrives after the refusal — a late one, or one sent again — stores nothing, and the saga cancels the order instead.
 5. **A payment captured twice, or refunded beyond its capture.** It groups a payment's events. It is empty because of what `PaymentDecider` does with each command in each status (Chapter 11, Step 1): a capture is recorded once, `CancelPayment` voids a pending payment, refunds a captured one and stores nothing for a payment that is already refunded, voided or failed.
@@ -2105,7 +2128,7 @@ SELECT 'forward command stored after its saga''s compensation' AS violation,
 
    Such a row is a forward command — `InitiatePayment`, `ReserveStock` or `ConfirmOrder` — stored after the saga began to undo the order: a payment initiated, stock reserved or an order confirmed after the compensation that was to cancel it. The statement is proven on crafted histories only: a saga whose compensation episode has begun is resumed, never advanced, so a forward command can reach the log after the compensation only when it was held at its commit while the claim landed, which the framework's own fence tests hold deterministically and the demo has no seam to reproduce. The fence makes the statement return nothing: a forward command that reaches its commit after the claim is refused there, and stores no event and no inbox row. A command that stored no event has no offset, and the statement cannot place it; every command of the fulfillment saga stores one.
 
-"Once the run is quiet" matters: while a saga is open, or while the cancellation process manager has not yet delivered an `OrderCancelled`, an order is legitimately between two steps, and checks 1, 2 and 7 would report it. That is why the script, and the tests, wait for the sagas to end and for the four subscriptions to reach the head of the event store before they run the file. Each statement was run against crafted histories that contain the one inconsistency it names (`MoneyAndStockInvariantsQueriesIT` in `spring-app/src/test`), so a statement that returns nothing is a statement that found nothing. Run the file by hand against the Compose stack when you want to look at the database yourself:
+"Once the run is quiet" matters: while a saga is open, or while the cancellation process manager has not yet delivered a cancellation, an order is legitimately between two steps, and checks 1, 2 and 7 would report it. That is why the script, and the tests, wait for the sagas to end and for the four subscriptions to reach the head of the event store before they run the file. Each statement was run against crafted histories that contain the one inconsistency it names (`MoneyAndStockInvariantsQueriesIT` in `spring-app/src/test`), so a statement that returns nothing is a statement that found nothing. Run the file by hand against the Compose stack when you want to look at the database yourself:
 
 ```bash
 docker compose exec -T postgres psql -U postgres -d streamrune_ecommerce \

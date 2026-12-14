@@ -7,10 +7,13 @@ import org.streamrune.ecommerce.domain.product.ProductEvent;
 /**
  * The storefront's product list. The product view also follows the inventory, so the cached list is
  * dropped on every event that changes a product's available units as well as on the catalogue's
- * events.
+ * events. The list is the same for every caller, a guest included, so it is cached once for all of
+ * them ({@code Scope.GLOBAL}): under the default {@code Scope.USER} a request without an identity
+ * bypasses the cache.
  */
 @Cacheable(
     ttlSeconds = 60,
+    scope = Cacheable.Scope.GLOBAL,
     invalidateOn = {
       ProductEvent.ProductCreated.class,
       ProductEvent.PriceUpdated.class,

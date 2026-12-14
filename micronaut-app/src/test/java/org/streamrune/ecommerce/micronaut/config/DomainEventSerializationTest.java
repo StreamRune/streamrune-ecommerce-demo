@@ -41,6 +41,8 @@ class DomainEventSerializationTest {
           new OrderEvent.OrderDelivered("o-1"),
           new OrderEvent.OrderCancelled(
               "o-1", "out of stock", List.of(new OrderEvent.OrderLine("p-1", 2, PRICE))),
+          new OrderEvent.OrderCancellationReapplied(
+              "o-1", "again", List.of(new OrderEvent.OrderLine("p-1", 2, PRICE))),
           new CustomerEvent.CustomerRegistered(
               "c-1", "Ada", "ada@example.com", "1 Main St", "555-0100"),
           new CustomerEvent.ProfileUpdated(

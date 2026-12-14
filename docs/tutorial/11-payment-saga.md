@@ -25,7 +25,7 @@ The order fulfillment flow the saga drives — what its `evolve()`/`handle()`/`c
 2. `PaymentCaptured` arrives — saga advances and issues one `ReserveStock` per order line against the inventory aggregate (Step 1b)
 3. One `StockReserved` per line arrives — the one that completes the order's lines makes the saga issue `ConfirmOrder`. A line that asks for more than its product holds available is answered with `StockReservationRefused` instead, and the saga cancels the order with the refusal's reason (step 5)
 4. `OrderConfirmed` arrives — saga completes (`COMPLETED`)
-5. Any failure — on `PaymentFailed` or `StockReservationRefused` the saga moves to a non-terminal `CANCELLING` step, dispatches `CancelOrder` (with the reason `Payment failed`, or the refusal's, such as `Insufficient stock for p-1: requested 3`), and `OrderCancelled` then closes it out to `FAILED` (a terminal `evolve()` would end the saga before `handle()` ever ran, so the cancel needs that intermediate step — see [Step 3](#step-3--implement-orderfulfillmentsaga)); if a later step's command fails, or the fulfillment's deadline passes, `compensate()` cancels the order. A cancellation of the order by its customer or an `ADMIN` while the saga runs ends the fulfillment too: the saga moves to `COMPENSATING`, and its compensation cancels the order once more
+5. Any failure — on `PaymentFailed` or `StockReservationRefused` the saga moves to a non-terminal `CANCELLING` step, dispatches `CancelOrder` (with the reason `Payment failed`, or the refusal's, such as `Insufficient stock for p-1: requested 3`), and `OrderCancelled` then closes it out to `FAILED` (a terminal `evolve()` would end the saga before `handle()` ever ran, so the cancel needs that intermediate step — see [Step 3](#step-3--implement-orderfulfillmentsaga)); if a later step's command fails, or the fulfillment's deadline passes, `compensate()` cancels the order. A cancellation of the order by its customer or an `ADMIN` while the saga runs ends the fulfillment too: the saga moves to `COMPENSATING`, and its compensation cancels the order once more, which the order records as `OrderCancellationReapplied`
 
 ```mermaid
 stateDiagram-v2
@@ -47,7 +47,7 @@ stateDiagram-v2
     FAILED --> [*]
 ```
 
-The saga never releases stock or refunds a payment itself. Every cancellation of an order is an `OrderCancelled` event — the customer's, an `ADMIN`'s, the saga's own compensation — and every `OrderCancelled` is undone by the `OrderCancellationProcessManager`: it releases the order's stock at every product of its lines and voids the payment, or refunds it once captured. Each of those commands is safe whether or not the step it undoes ran, so the undo does not need to know how far the fulfillment got.
+The saga never releases stock or refunds a payment itself. The first cancellation of an order is its `OrderCancelled` event — the customer's, an `ADMIN`'s or the saga's own compensation, whichever comes first — and a later one is an `OrderCancellationReapplied` (Chapter 8). Every one of the two is undone by the `OrderCancellationProcessManager`: it releases the order's stock at every product of its lines and voids the payment, or refunds it once captured. Each of those commands is safe whether or not the step it undoes ran, so the undo does not need to know how far the fulfillment got.
 
 This chapter builds the `Payment` aggregate, the `OrderFulfillmentSaga`, the `PaymentProcessManager` that drives the capture leg, and the two process managers that undo a cancelled order and commit the stock of a shipped one. The saga reserves stock from the `Inventory` aggregate, and the undo of a cancelled order releases it there, so this chapter builds that aggregate as well: its commands, events and state, its decider (Step 1b) and the route that receives stock (Step 1c). Chapter 13 adds its read model.
 
@@ -761,6 +761,9 @@ public class OrderProjection extends BaseProjection {
       case OrderEvent.OrderShipped e -> updateStatus(e.orderId(), OrderStatus.SHIPPED, at);
       case OrderEvent.OrderDelivered e -> updateStatus(e.orderId(), OrderStatus.DELIVERED, at);
       case OrderEvent.OrderCancelled e -> cancel(e.orderId(), e.reason(), at);
+      // A cancellation of an order already cancelled changes nothing the customer sees: the
+      // order stays CANCELLED with the reason of its OrderCancelled.
+      case OrderEvent.OrderCancellationReapplied e -> {}
     }
   }
 
@@ -784,9 +787,10 @@ public class OrderProjection extends BaseProjection {
   }
 
   /**
-   * The order cancelled, with the reason of its {@code OrderCancelled}. An order cancelled twice
-   * (its customer, then the fulfillment saga) shows the first cancellation's reason, even when that
-   * one gave none: the second cancellation changes nothing the customer sees.
+   * The order cancelled, with the reason of its {@code OrderCancelled}. An order has one: a later
+   * cancellation (its customer's, then the fulfillment saga's) is an {@code
+   * OrderCancellationReapplied}, which leaves the view as it is. A row already cancelled keeps its
+   * reason here too, even when that one gave none.
    */
   private void cancel(String id, String reason, Instant timestamp) {
     findById(id, OrderView.class)
@@ -1684,6 +1688,15 @@ import org.streamrune.ecommerce.domain.saga.OrderFulfillmentStatus;
  * of a shipped order is refused, and a release and a refund dispatched next to it would undo an
  * order that is shipped. Through the cancellation's event, a refused cancellation undoes nothing.
  *
+ * <p><b>An order cancelled already.</b> When the customer cancelled first, the compensation's
+ * {@code CancelOrder} finds the order cancelled and records {@code OrderCancellationReapplied}, not
+ * a second {@code OrderCancelled}: the order has one cancellation, which is what the read model
+ * shows and the outbox publishes. The process manager undoes the money and the stock for that event
+ * too, which releases a reservation the saga's {@code ReserveStock} stored after the customer's
+ * cancellation was undone. The saga does not react to it: it reaches its end through the {@code
+ * OrderCancelled} it saw before, and the framework ends the compensation episode {@code
+ * COMPENSATED} once the compensation's command is stored.
+ *
  * <p>Correlation: an event reaches this saga in one of two ways, and neither reads the event's
  * correlation id.
  *
@@ -2061,11 +2074,12 @@ public class OrderFulfillmentSaga
   /**
    * The compensation in every state: cancel the order. A pure function of the state, the same list
    * on every resume, with a constant reason. The cancellation is the order's {@code
-   * OrderCancelled}, and {@code OrderCancellationProcessManager} releases the order's stock and
-   * voids or refunds its payment for every {@code OrderCancelled}, this one included — so the undo
-   * covers every forward command stored before the claim, whatever the row recorded of it. When the
-   * order has shipped meanwhile, the cancellation is refused, the episode ends {@code FAILED}, and
-   * nothing is undone: the order is shipped and paid for.
+   * OrderCancelled}, or its {@code OrderCancellationReapplied} when the order was cancelled
+   * already, and {@code OrderCancellationProcessManager} releases the order's stock and voids or
+   * refunds its payment for each of the two, this one included — so the undo covers every forward
+   * command stored before the claim, whatever the row recorded of it. When the order has shipped
+   * meanwhile, the cancellation is refused, the episode ends {@code FAILED}, and nothing is undone:
+   * the order is shipped and paid for.
    */
   @Override
   public List<SagaCommand> compensate(
@@ -2085,9 +2099,9 @@ The methods that carry the weight here:
 - `extractSagaId` derives the saga's stable identity from the start event. The pattern `"fulfillment-" + orderId` is predictable and unique per order. The prefix is `OrderCommand.PlaceOrder.SAGA_ID_PREFIX`, the constant that also fixes the longest order id `PlaceOrder` accepts (243 characters, chapter 8), so the id this method builds always fits the 255 characters of a `SagaId`.
 - `correlateByEventData` routes an event that no fulfillment caused. `SagaRunner` calls it only for a non-start event whose metadata carries no origin of this saga type, and hands it the stream id and the payload, nothing of the metadata. A request writes one of the events the saga reacts to — `OrderCancelled`, by the order's customer or an `ADMIN` (Chapter 9) — and it belongs to the saga of the order it names. `OrderConfirmed` is written by the saga's own `ConfirmOrder` and arrives by its origin. Every other event belongs to no saga, and so does an event whose order id no `SagaId` can hold: the method answers `Optional.empty()` for it and does not throw, because a routing method that throws turns the event into a poison event (Step 6). The payment and inventory events are not listed: only the saga's commands and the process managers that continue its events write them for a fulfillment, and those events carry the saga's origin, by which `SagaRunner` routes them without calling this method.
 - `handle` advances the process. `AWAITING_INVENTORY` is gated on `PaymentEvent.PaymentCaptured` — the same `instanceof` discipline as every other branch — and dispatches one `ReserveStock` per order line, in the order of the lines (each targets the inventory stream `inventory:<productId>` — the bus resolves the `inventory` type from `ReserveStock`'s registration). Without that gate a redelivered or unrelated event of the same order would re-issue the reservations while the saga sat in `AWAITING_INVENTORY`. Each line's `StockReserved` adds its product to `reservedProductIds`; the one that completes the set moves the saga to `AWAITING_CONFIRMATION`, and `handle` answers that `StockReserved` with `ConfirmOrder`. A `StockReserved` that leaves a line unreserved dispatches nothing, and so does one of a product the order does not hold, in any state. `CANCELLING` mirrors that same gating discipline: it dispatches `CancelOrder` only for the `PaymentEvent.PaymentFailed` that put the saga there.
-- `evolve` moves on only from the step an event belongs to. `PaymentCaptured` and `PaymentFailed` count only while the saga waits for its payment: the gateway may take the money for a call it reported as failed, and the payment then records the capture and refunds it in one append (Step 1) — that late `PaymentCaptured` reaches a `CANCELLING` saga and changes nothing, so the saga does not reserve stock for an order it is cancelling. `StockReserved` counts in `AWAITING_INVENTORY`, for a product of the order's lines not counted yet; `OrderConfirmed` completes the saga in `AWAITING_CONFIRMATION`. An `OrderCancelled` while the saga waits for its payment, its stock or its confirmation is a cancellation the saga did not ask for, by the order's customer or an `ADMIN` (Chapter 9): the saga moves to `COMPENSATING`. That row write opens the saga's compensation episode, and from then on the forward fence ([Reliability under failure](#reliability-under-failure)) refuses every forward command of the saga at its commit. Nothing is dispatched at that moment: the compensation runs when the saga's next event arrives, its deadline passes, or the compensation retry sweeper (every 10 seconds in the demo, Step 6) takes the row. In `CANCELLING`, the `OrderCancelled` of the saga's own cancellation closes the saga `FAILED`. Nobody but the saga confirms an order: the order decider's `guard` refuses a `ConfirmOrder` that no saga dispatched (Chapter 8, Step 2), and the order endpoints have no confirm route, so every `OrderConfirmed` is the saga's own.
+- `evolve` moves on only from the step an event belongs to. `PaymentCaptured` and `PaymentFailed` count only while the saga waits for its payment: the gateway may take the money for a call it reported as failed, and the payment then records the capture and refunds it in one append (Step 1) — that late `PaymentCaptured` reaches a `CANCELLING` saga and changes nothing, so the saga does not reserve stock for an order it is cancelling. `StockReserved` counts in `AWAITING_INVENTORY`, for a product of the order's lines not counted yet; `OrderConfirmed` completes the saga in `AWAITING_CONFIRMATION`. An `OrderCancelled` while the saga waits for its payment, its stock or its confirmation is a cancellation the saga did not ask for, by the order's customer or an `ADMIN` (Chapter 9): the saga moves to `COMPENSATING`. That row write opens the saga's compensation episode, and from then on the forward fence ([Reliability under failure](#reliability-under-failure)) refuses every forward command of the saga at its commit. Nothing is dispatched at that moment: the compensation runs when the saga's next event arrives, its deadline passes, or the compensation retry sweeper (every 10 seconds in the demo, Step 6) takes the row. In `CANCELLING`, the `OrderCancelled` of the saga's own cancellation closes the saga `FAILED`. `OrderCancellationReapplied`, a cancellation of an order already cancelled, changes nothing in any status: the saga reached its end through the order's `OrderCancelled`, and `correlateByEventData` routes no such event. Nobody but the saga confirms an order: the order decider's `guard` refuses a `ConfirmOrder` that no saga dispatched (Chapter 8, Step 2), and the order endpoints have no confirm route, so every `OrderConfirmed` is the saga's own.
 - `evolve` and `handle` both start with `isAboutThisSaga`: an event that is not about this saga's order changes nothing and dispatches nothing. It does not depend on how the event was routed. It compares the event with what the saga stores: the order id and the payment id recorded from `OrderPlaced`, and for `OrderPlaced` itself the order the saga id is built from. Routing answers another question. An origin says which saga's command caused an event, and that is not by itself a statement about which order the event names; `correlateByEventData` could answer wrongly. The check keeps the rule true in both cases, and for a caller that feeds the saga by another path, a dead-letter replay under an explicit saga id (Chapter 14) for one.
-- `compensate` is called by `SagaRunner` when a dispatched `SagaCommand` fails for good, by the timeout runner when the deadline passes, and to resume a saga a foreign cancellation moved to `COMPENSATING`. In every state it returns the same list: one `CancelOrder` with the constant reason `COMPENSATION_REASON` ("Order fulfillment did not complete"). It is a pure function of the state, so every resume of an episode dispatches the same command under the same key. The release of the stock and the refund are not in the list, and that is the design: every `OrderCancelled` is undone by the `OrderCancellationProcessManager` (Step 5c), the compensation's too, and its undo reads what the streams hold — so a reservation or a capture stored before the claim, which the row does not record yet, is released or refunded all the same. The framework dispatches every compensation command even after one of them is refused, and the decider refuses to cancel a shipped order. Picture a deadline that claims a saga whose `ConfirmOrder` has just committed, and an `ADMIN` who ships the order before the compensation's `CancelOrder` runs: a list `[CancelOrder, ReleaseStock…, CancelPayment]` would refund and release that shipped order. With `[CancelOrder]` alone the refused cancellation stores no `OrderCancelled`, nothing is undone, and the episode ends `FAILED`: the order is shipped and paid for. `SagaCommand` pairs each command with an `AggregateId`, not a bare string — the type carries the routing target through `SagaRunner`'s dispatch. The saga builds it with `new AggregateId(...)`, not the `AggregateId.of(...)` your id extractors use. `of` is the factory for ids a client sends, and it refuses control characters and ids longer than 255 characters (chapter 2). Every id here comes from the saga's stored state instead: the order, payment and product ids it recorded from `OrderPlaced`. Inside `handle()` or `compensate()`, `of` would throw on such a value, and the framework would quarantine the event as poison, with the payment captured and never refunded. The order endpoints never record a product id that `of` would refuse here: the `OrderCommand.OrderLine` constructor (chapter 8) refuses one that carries a control character, or is longer than 255 characters, when the order is placed. The client gets a `400`, and no payment is taken. With the constructor, the command still reaches the bus, and the id extractor applies `AggregateId.of` there. A product id that reached the log without crossing the order-line check, such as one in an `OrderPlaced` event an application appended itself, is refused at that point with an `IllegalArgumentException`. The saga treats that like a business rejection: it compensates the step, and the order's cancellation refunds the payment.
+- `compensate` is called by `SagaRunner` when a dispatched `SagaCommand` fails for good, by the timeout runner when the deadline passes, and to resume a saga a foreign cancellation moved to `COMPENSATING`. In every state it returns the same list: one `CancelOrder` with the constant reason `COMPENSATION_REASON` ("Order fulfillment did not complete"). It is a pure function of the state, so every resume of an episode dispatches the same command under the same key. The release of the stock and the refund are not in the list, and that is the design: every cancellation is undone by the `OrderCancellationProcessManager` (Step 5c), the compensation's too — its `OrderCancelled`, or its `OrderCancellationReapplied` when the customer cancelled first — and its undo reads what the streams hold — so a reservation or a capture stored before the claim, which the row does not record yet, is released or refunded all the same. The framework dispatches every compensation command even after one of them is refused, and the decider refuses to cancel a shipped order. Picture a deadline that claims a saga whose `ConfirmOrder` has just committed, and an `ADMIN` who ships the order before the compensation's `CancelOrder` runs: a list `[CancelOrder, ReleaseStock…, CancelPayment]` would refund and release that shipped order. With `[CancelOrder]` alone the refused cancellation stores no `OrderCancelled`, nothing is undone, and the episode ends `FAILED`: the order is shipped and paid for. `SagaCommand` pairs each command with an `AggregateId`, not a bare string — the type carries the routing target through `SagaRunner`'s dispatch. The saga builds it with `new AggregateId(...)`, not the `AggregateId.of(...)` your id extractors use. `of` is the factory for ids a client sends, and it refuses control characters and ids longer than 255 characters (chapter 2). Every id here comes from the saga's stored state instead: the order, payment and product ids it recorded from `OrderPlaced`. Inside `handle()` or `compensate()`, `of` would throw on such a value, and the framework would quarantine the event as poison, with the payment captured and never refunded. The order endpoints never record a product id that `of` would refuse here: the `OrderCommand.OrderLine` constructor (chapter 8) refuses one that carries a control character, or is longer than 255 characters, when the order is placed. The client gets a `400`, and no payment is taken. With the constructor, the command still reaches the bus, and the id extractor applies `AggregateId.of` there. A product id that reached the log without crossing the order-line check, such as one in an `OrderPlaced` event an application appended itself, is refused at that point with an `IllegalArgumentException`. The saga treats that like a business rejection: it compensates the step, and the order's cancellation refunds the payment.
 - `timeout` is the saga's deadline. The class implements `SagaDecider` as well as `SagaOrchestrator`: the two interfaces share `stateType`, `initialState`, `evolve`, `handle` and `compensate`, and `timeout()` exists only on the decider, which is what a `SagaTimeoutRunner` takes (Step 6). A fulfillment that has not reached `COMPLETED`, `COMPENSATED` or `FAILED` within the timeout, measured from the saga's start and not reset by its later events (a replay that takes a quarantined saga out of `FAULTED` gives it its whole timeout again, Chapter 14), is compensated with the same `compensate()`: the order is cancelled, and the cancellation's undo covers whatever a step in flight stored before the claim ([Reliability under failure](#reliability-under-failure)). `new OrderFulfillmentSaga()` takes `DEFAULT_TIMEOUT`, fifteen minutes; `new OrderFulfillmentSaga(Duration)` takes another, and refuses `null` and a zero or negative duration. The three apps pass `app.saga.fulfillment-timeout`.
 
 **Who routes what.** An event that is not a start event reaches a saga in one of two ways.
@@ -2378,6 +2392,7 @@ class OrderFulfillmentSagaTest {
     others.put(new OrderEvent.OrderPlaced("o-1", "c-1", List.of(), money), order);
     others.put(new OrderEvent.OrderShipped("o-1", List.of()), order);
     others.put(new OrderEvent.OrderDelivered("o-1"), order);
+    others.put(new OrderEvent.OrderCancellationReapplied("o-1", "again", List.of()), order);
     others.put(new PaymentEvent.PaymentInitiated("pay-o-1", "o-1", money), payment);
     others.put(new PaymentEvent.PaymentCaptured("pay-o-1", "o-1"), payment);
     others.put(new PaymentEvent.PaymentFailed("pay-o-1", "o-1", "declined"), payment);
@@ -2873,6 +2888,28 @@ class OrderFulfillmentSagaTest {
     assertThat(state.fulfillmentStatus()).isEqualTo(OrderFulfillmentStatus.COMPENSATING);
     assertThat(state.status()).isEqualTo(SagaStatus.COMPENSATING);
     assertThat(saga.handle(state, cancelled)).isEmpty();
+  }
+
+  // ---- A cancellation of an order already cancelled: the saga's compensation after its customer
+  // cancelled, or the customer's request after the saga cancelled. It changes nothing about the
+  // order, and the saga does not react to it in any status, whichever way it arrived: the saga
+  // reached its end through the order's OrderCancelled. ----
+
+  @ParameterizedTest
+  @EnumSource(OrderFulfillmentStatus.class)
+  void orderCancellationReapplied_changesNothingAndDispatchesNothing_inEveryStatus(
+      OrderFulfillmentStatus status) {
+    var state = stateOfOrderOne(status, List.of(), line("prod-1", 2));
+    var reapplied =
+        new OrderEvent.OrderCancellationReapplied(
+            "o-1", OrderFulfillmentSaga.COMPENSATION_REASON, List.of(line("prod-1", 2)));
+    var bySaga = causedBySagaOf("o-1", reapplied, OrderState.TYPE, "o-1");
+    var byRequest = envelope(reapplied, OrderState.TYPE, "o-1", "corr-of-a-request");
+
+    for (var delivered : List.of(bySaga, byRequest)) {
+      assertThat(saga.evolve(state, delivered)).isEqualTo(state);
+      assertThat(saga.handle(state, delivered)).isEmpty();
+    }
   }
 
   // ---- The payment decides once, while the saga waits for it. ----
@@ -3517,7 +3554,7 @@ The demo pins this behaviour in `PaymentProcessManagerTest`: a failed capture or
 
 ### Step 5c — Undo a cancelled order, commit a shipped one
 
-Every cancellation of an order is an `OrderCancelled` event: the customer's, an `ADMIN`'s, and the one the saga's compensation writes. Every `OrderCancelled` is undone by one listener, the **order cancellation process manager**. It lives in the `commands` module, with no framework code of any app, and takes only a `CommandBus`. Create `commands/src/main/java/org/streamrune/ecommerce/commands/order/OrderCancellationProcessManager.java`:
+Every cancellation of an order is an event: the customer's, an `ADMIN`'s, and the one the saga's compensation writes. The first is the order's `OrderCancelled`, a later one an `OrderCancellationReapplied`, and each is undone by one listener, the **order cancellation process manager**. The later one matters: the saga's `ReserveStock` can be in flight while the customer cancels, its reservation is stored after the customer's cancellation was undone, and the undo of the saga's own cancellation, which follows, releases it. It lives in the `commands` module, with no framework code of any app, and takes only a `CommandBus`. Create `commands/src/main/java/org/streamrune/ecommerce/commands/order/OrderCancellationProcessManager.java`:
 
 ```java
 package org.streamrune.ecommerce.commands.order;
@@ -3535,17 +3572,23 @@ import org.streamrune.ecommerce.domain.payment.PaymentCommand;
 import org.streamrune.ecommerce.domain.payment.PaymentIds;
 
 /**
- * Undoes an order's money and stock for every {@code OrderCancelled}, whoever cancelled the order:
- * its customer, an {@code ADMIN}, or the fulfillment saga's compensation. For each line it sends
- * {@code ReleaseStock}, then {@code CancelPayment} for the order's payment. Every command is safe
- * whether or not the step it undoes ran: a release with nothing reserved, and a cancellation of a
- * payment that is voided, refunded or failed, store nothing.
+ * Undoes an order's money and stock for every {@code OrderCancelled} and every {@code
+ * OrderCancellationReapplied}, whoever cancelled the order: its customer, an {@code ADMIN}, or the
+ * fulfillment saga's compensation. For each line it sends {@code ReleaseStock}, then {@code
+ * CancelPayment} for the order's payment. Every command is safe whether or not the step it undoes
+ * ran: a release with nothing reserved, and a cancellation of a payment that is voided, refunded or
+ * failed, store nothing.
+ *
+ * <p>An order has one {@code OrderCancelled}; a cancellation of an order that is already cancelled
+ * is an {@code OrderCancellationReapplied}. Its undo is what releases a reservation stored after
+ * the earlier undo ran: the fulfillment saga's {@code ReserveStock} can be in flight while the
+ * order is cancelled, and the saga's compensation, a {@code CancelOrder} of its own, follows.
  *
  * <p>Each command continues the event ({@link StreamRuneContext#continuing}) under a key derived
  * from the event's id and the line's index: a redelivery of the event is answered from the command
- * inbox, and another {@code OrderCancelled} of the same order is a new event with new keys, whose
- * undo stores only what the earlier one left. A cancellation of an order nobody placed carries no
- * lines, and there is nothing to undo.
+ * inbox, and the next cancellation of the same order is a new event with new keys, whose undo
+ * stores only what the earlier one left. A cancellation of an order nobody placed carries no lines,
+ * and there is nothing to undo.
  *
  * <p>A failure leaves {@link #onEvents}: the subscription keeps its checkpoint and delivers the
  * event again. None of the commands is refused by its decider in a consistent store, so a refusal
@@ -3565,28 +3608,31 @@ public final class OrderCancellationProcessManager implements EventListener {
   @Override
   public void onEvents(List<EventEnvelope> events) {
     for (EventEnvelope envelope : events) {
-      if (envelope.event() instanceof OrderEvent.OrderCancelled cancelled
-          && !cancelled.lines().isEmpty()) {
-        undo(envelope, cancelled);
+      switch (envelope.event()) {
+        case OrderEvent.OrderCancelled e -> undo(envelope, e.orderId(), e.reason(), e.lines());
+        case OrderEvent.OrderCancellationReapplied e ->
+            undo(envelope, e.orderId(), e.reason(), e.lines());
+        default -> {}
       }
     }
   }
 
-  private void undo(EventEnvelope envelope, OrderEvent.OrderCancelled cancelled) {
+  private void undo(
+      EventEnvelope envelope, String orderId, String reason, List<OrderEvent.OrderLine> lines) {
+    if (lines.isEmpty()) {
+      return;
+    }
     String eventId = envelope.metadata().eventId().value();
-    List<OrderEvent.OrderLine> lines = cancelled.lines();
     StreamRuneContext.continuing(envelope)
         .run(
             () -> {
               for (int i = 0; i < lines.size(); i++) {
                 commandBus.execute(
-                    new InventoryCommand.ReleaseStock(
-                        lines.get(i).productId(), cancelled.orderId()),
+                    new InventoryCommand.ReleaseStock(lines.get(i).productId(), orderId),
                     releaseKey(eventId, i));
               }
               commandBus.execute(
-                  new PaymentCommand.CancelPayment(
-                      PaymentIds.forOrder(cancelled.orderId()), cancelled.reason()),
+                  new PaymentCommand.CancelPayment(PaymentIds.forOrder(orderId), reason),
                   paymentKey(eventId));
             });
   }
@@ -3673,7 +3719,7 @@ public final class OrderShipmentProcessManager implements EventListener {
 
 A shipped order is never cancelled (the order decider refuses it), so its reservation is never released; an order cancelled first is not `CONFIRMED`, so it is never shipped. The saga is done before an order ships, which is why the commit is a listener of its own and not a step of the saga.
 
-`OrderCancellationProcessManagerTest` and `OrderShipmentProcessManagerTest` run both managers against a recording command bus: the commands and their keys in line order, the context each command runs under (the event's id as the causation id, the saga's origin one hop further or none, no user), the same keys on a redelivery, keys of its own for another cancellation of the same order, nothing for a cancellation that names no lines or for any other event, and a failed command that leaves `onEvents` before `CancelPayment` is sent. Step 6 wires each manager to a subscription of its own.
+`OrderCancellationProcessManagerTest` and `OrderShipmentProcessManagerTest` run both managers against a recording command bus: the commands and their keys in line order, the context each command runs under (the event's id as the causation id, the saga's origin one hop further or none, no user), the same keys on a redelivery, the same undo for an `OrderCancellationReapplied` under keys of its own, nothing for a cancellation that names no lines or for any other event, and a failed command that leaves `onEvents` before `CancelPayment` is sent. Step 6 wires each manager to a subscription of its own.
 
 ### Step 6 — Wire everything into StreamRuneConfig
 
@@ -5336,6 +5382,47 @@ The `limit` (0 to 100, the most a page of the order list holds, 50 when the requ
 
 **What a customer reads.** The same row and the same state an `ADMIN` reads, for their own orders: the order id, their own customer id, the payment id (`"pay-" + orderId`, derived, not a card or account number), the lines and the total they ordered, and the fulfillment status. Nothing in a fulfillment saga's state belongs to anybody else, so nothing is cut from it. What stays with the `ADMIN` is everything that is not one order's saga: the dead letters, the faulted sagas and the recovery operations of Chapter 14, and the failure switch below.
 
+The single read answers with the saga's lifecycle status next to its state. The two statuses say different things, and the deadline is where they part: the timeout runner compensates a saga without applying an event to its state, so a fulfillment compensated at its deadline has the framework's `COMPENSATED` and, in its state, the step it was waiting at. Create `commands/src/main/java/org/streamrune/ecommerce/commands/saga/OrderFulfillmentDetail.java`:
+
+```java
+package org.streamrune.ecommerce.commands.saga;
+
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
+import java.util.Objects;
+import org.streamrune.core.saga.LoadedSaga;
+import org.streamrune.core.saga.SagaStatus;
+
+/**
+ * One fulfillment saga as {@code GET /api/saga/fulfillments/{id}} answers it: the saga's lifecycle
+ * {@code status} as the saga store records it, next to the fields of its state.
+ *
+ * <p>The two statuses say different things. {@code status} is the framework's: where the saga is,
+ * {@code COMPENSATED} once a compensation ended it. The state's {@code fulfillmentStatus} is the
+ * step the saga reached through the events it applied. A compensation the deadline starts applies
+ * no event to the state, so a saga compensated at its deadline reads {@code status: COMPENSATED}
+ * with the step it was waiting at, {@code AWAITING_PAYMENT} say; one the customer's cancellation
+ * ended reads {@code COMPENSATED} with {@code COMPENSATING}.
+ *
+ * @param status the saga's lifecycle status
+ * @param state the saga's state, whose fields the JSON carries next to {@code status}
+ */
+public record OrderFulfillmentDetail(
+    SagaStatus status, @JsonUnwrapped OrderFulfillmentState state) {
+
+  public OrderFulfillmentDetail {
+    Objects.requireNonNull(status, "status is required");
+    Objects.requireNonNull(state, "state is required");
+  }
+
+  /** The detail of a saga the store loaded. */
+  public static OrderFulfillmentDetail of(LoadedSaga<OrderFulfillmentState> loaded) {
+    return new OrderFulfillmentDetail(loaded.status(), loaded.state());
+  }
+}
+```
+
+`@JsonUnwrapped` writes the state's fields next to `status`, so the body is one flat object, and a client reads `fulfillmentStatus` where it was and `status` beside it.
+
 Create `spring-app/src/main/java/org/streamrune/ecommerce/spring/controller/SagaController.java`:
 
 ```java
@@ -5346,10 +5433,10 @@ import java.util.Map;
 import javax.sql.DataSource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentDetail;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.projections.access.FulfillmentSagaRows;
@@ -5403,16 +5490,18 @@ public class SagaController {
   }
 
   /**
-   * One saga. {@code 404} is the answer for a saga that does not exist to a caller who may read it:
-   * an {@code ADMIN}, or the customer of the order the id names. A customer gets {@code 403} for
-   * the saga of an order that is not theirs or has no read-model row, as for the order itself.
+   * One saga: its lifecycle {@code status} and the fields of its state ({@link
+   * OrderFulfillmentDetail}). {@code 404} is the answer for a saga that does not exist to a caller
+   * who may read it: an {@code ADMIN}, or the customer of the order the id names. A customer gets
+   * {@code 403} for the saga of an order that is not theirs or has no read-model row, as for the
+   * order itself.
    */
   @GetMapping("/{id}")
-  public ResponseEntity<OrderFulfillmentState> getSaga(@PathVariable String id) {
+  public ResponseEntity<OrderFulfillmentDetail> getSaga(@PathVariable String id) {
     queries.requireFulfillmentAccess(RequestCaller.current(), id);
     return sagaStore
         .load(new SagaId(id), FULFILLMENT, OrderFulfillmentState.class)
-        .map(LoadedSaga::state)
+        .map(OrderFulfillmentDetail::of)
         .map(ResponseEntity::ok)
         .orElse(ResponseEntity.notFound().build());
   }
@@ -5467,17 +5556,17 @@ curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/ap
 
 ```java
 @GetMapping("/{id}")
-public ResponseEntity<OrderFulfillmentState> getSaga(@PathVariable String id) {
+public ResponseEntity<OrderFulfillmentDetail> getSaga(@PathVariable String id) {
   queries.requireFulfillmentAccess(RequestCaller.current(), id);
   return sagaStore
       .load(new SagaId(id), FULFILLMENT, OrderFulfillmentState.class)
-      .map(LoadedSaga::state)
+      .map(OrderFulfillmentDetail::of)
       .map(ResponseEntity::ok)
       .orElse(ResponseEntity.notFound().build());
 }
 ```
 
-The load is type-scoped: it names the saga type the row must belong to (`FULFILLMENT`, that is `OrderFulfillmentSaga.SAGA_TYPE`, the same value `SagaRunner` stamps on every row it creates) and returns empty both when no row exists and when the id belongs to a different saga type, so the endpoint answers `404` instead of deserializing another saga's state. `sagaStore.load(...)` returns `Optional<LoadedSaga<OrderFulfillmentState>>` — a `LoadedSaga` bundles the deserialized `state`, the framework-owned `status`, and the `version` CAS token together (see [What We Learned](#what-we-learned) below). This endpoint only cares about `state`, so it maps `LoadedSaga::state` straight through: the JSON response is the bare `OrderFulfillmentState` record — `fulfillmentStatus`, `orderId`, `paymentId`, `orderTotal`, and the order `lines` — with no wrapper. If you need the framework's `status` or `version` (for example to spot a `FAULTED` saga that the domain state's own `fulfillmentStatus` doesn't reflect), use the list endpoint above instead, which surfaces the `saga_state.status` column directly.
+The load is type-scoped: it names the saga type the row must belong to (`FULFILLMENT`, that is `OrderFulfillmentSaga.SAGA_TYPE`, the same value `SagaRunner` stamps on every row it creates) and returns empty both when no row exists and when the id belongs to a different saga type, so the endpoint answers `404` instead of deserializing another saga's state. `sagaStore.load(...)` returns `Optional<LoadedSaga<OrderFulfillmentState>>` — a `LoadedSaga` bundles the deserialized `state`, the framework-owned `status`, and the `version` CAS token together (see [What We Learned](#what-we-learned) below). The endpoint answers with `OrderFulfillmentDetail.of(...)`: the framework's `status`, the value the list endpoint reads from the `saga_state.status` column, and the fields of the `OrderFulfillmentState` record next to it — `fulfillmentStatus`, `orderId`, `paymentId`, `orderTotal`, the order `lines` and the rest — in one flat object. `status` says where the saga is; `fulfillmentStatus` says which step it reached through the events it applied. They agree while the saga runs and when it completes. They part when something other than an event ends it: a saga the deadline compensated reads `"status": "COMPENSATED"` with the step it was waiting at, `AWAITING_PAYMENT` say; one its customer's cancellation ended reads `COMPENSATED` with `COMPENSATING`; a quarantined one reads `FAULTED` with its last step. The `version` stays the store's.
 
 **Inject a payment failure** (toggles `PaymentGatewaySimulator.failureInjected`):
 
@@ -5530,7 +5619,7 @@ This chapter introduced six collaborating types from the saga subsystem:
 
 **`SagaRunner`** is the runtime that connects all the pieces — but it does not subscribe to anything itself (see Step 6): it is fed events by a `PollingEventSubscription` built with `.sagaRunner(runner)`, which calls its `asEventListener()` under the runner's lease, identifies which sagas are interested in each event, and coordinates the load → evolve → handle → persist → dispatch cycle. `SagaCommand` is the value it dispatches: a pair of `(command, aggregateId)` where `aggregateId` (an `AggregateId`, not a bare string) identifies the target aggregate stream. Each dispatched command carries a deterministic `IdempotencyKey` so a redelivered event does not re-apply it (see the command inbox in Step 6). A `SagaDeadLetterStore` is a required builder field: an orchestrator method that throws is treated as a poison event, quarantined, and the saga marked `FAULTED` instead of wedging the whole subscription.
 
-**Compensation** is where saga logic earns its complexity budget. `compensate()` receives the current state, the failure, and the command that failed, and returns the compensation commands to dispatch. `SagaRunner` then classifies the outcome for you: `COMPENSATED` if every compensation command succeeded, `FAILED` if one of them was rejected for a business reason (a `DomainException`, which no retry can change) **or** the list was empty. A compensation command that fails *transiently* — a store blip, an open circuit breaker — decides nothing: the saga stays `COMPENSATING`, and the compensation retry sweeper the Spring integration starts for the `orderFulfillmentSagaRunner` bean re-drives it under the same idempotency keys, so a refund that already went through is not repeated. If the compensation still has not finished after `streamrune.saga.compensation-retry-give-up-after` (1 hour by default), the sweeper faults the saga for an operator; Chapter 14's `POST /api/admin/sagas/faulted/resume` runs it again. The compensation has to undo every step that already succeeded, and the row a compensation starts from may not record the last of them yet. `OrderFulfillmentSaga.compensate()` (Step 3) therefore undoes nothing itself: it returns one command, the order's `CancelOrder`, in every state. The undo is a reaction to the event: the `OrderCancellationProcessManager` (Step 5c) releases the stock of every line and voids or refunds the payment for every `OrderCancelled`, whoever wrote it, with commands that are safe whether or not the step they undo ran. A cancellation the decider refuses — the order shipped meanwhile — stores no event and undoes nothing, and the episode ends `FAILED`. A `compensate()` call that itself throws is treated the same as any other poison event: the triggering event is quarantined and the saga is marked `FAULTED`.
+**Compensation** is where saga logic earns its complexity budget. `compensate()` receives the current state, the failure, and the command that failed, and returns the compensation commands to dispatch. `SagaRunner` then classifies the outcome for you: `COMPENSATED` if every compensation command succeeded, `FAILED` if one of them was rejected for a business reason (a `DomainException`, which no retry can change) **or** the list was empty. A compensation command that fails *transiently* — a store blip, an open circuit breaker — decides nothing: the saga stays `COMPENSATING`, and the compensation retry sweeper the Spring integration starts for the `orderFulfillmentSagaRunner` bean re-drives it under the same idempotency keys, so a refund that already went through is not repeated. If the compensation still has not finished after `streamrune.saga.compensation-retry-give-up-after` (1 hour by default), the sweeper faults the saga for an operator; Chapter 14's `POST /api/admin/sagas/faulted/resume` runs it again. The compensation has to undo every step that already succeeded, and the row a compensation starts from may not record the last of them yet. `OrderFulfillmentSaga.compensate()` (Step 3) therefore undoes nothing itself: it returns one command, the order's `CancelOrder`, in every state. The undo is a reaction to the event: the `OrderCancellationProcessManager` (Step 5c) releases the stock of every line and voids or refunds the payment for every `OrderCancelled` and `OrderCancellationReapplied`, whoever wrote it, with commands that are safe whether or not the step they undo ran. A cancellation the decider refuses — the order shipped meanwhile — stores no event and undoes nothing, and the episode ends `FAILED`. A `compensate()` call that itself throws is treated the same as any other poison event: the triggering event is quarantined and the saga is marked `FAULTED`.
 
 ---
 
@@ -5630,7 +5719,7 @@ So no forward command of a fulfillment is stored after its compensation, on any 
 - **A reservation stored before the claim is released.** A `ReserveStock` that committed before a claim — while the row still said `AWAITING_INVENTORY`, or still `AWAITING_PAYMENT` because the step of `PaymentCaptured` had not written it — is an open reservation of the order at that product. The compensation's `OrderCancelled` names every line of the order, and the order cancellation process manager releases each one; a line with nothing reserved stores nothing.
 - **A capture after the claim is refunded.** The fence covers the saga's own forward commands only. The payment process manager's `CapturePayment` is a continuation of `PaymentInitiated` (Step 5b), not a command of the saga, so a capture can commit after a claim made while the saga still waited for its payment. If it commits before the undo's `CancelPayment`, that cancellation refunds it. If it commits after, the payment is voided first, and the capture of a voided payment is recorded and refunded in one append (Step 1). Either way the payment ends refunded, and the refund reaches the gateway.
 
-`SagaDeadlineUndoE2EIT` holds each of those steps with a database trigger that refuses one event of one stream until the test allows it. With `PaymentCaptured` refused after the gateway has charged, the deadline voids the payment and the redelivered capture is recorded and refunded: `PaymentInitiated`, `PaymentVoided`, `PaymentCaptured`, `PaymentRefunded`. With `StockReserved` refused, the step of `PaymentCaptured` is delivered again and the row still reads `AWAITING_PAYMENT` when the deadline claims it: the cancellation refunds the capture, and the reservation is never dispatched: the redelivered step finds the saga ended (a reservation already in flight at the claim would be refused by the fence). With the second line's `StockReserved` refused, the first line's reservation is released and the payment refunded, and the second line never reserves.
+`SagaDeadlineUndoE2EIT` holds each of those steps with a database trigger that refuses one event of one stream until the test allows it. With `PaymentCaptured` refused after the gateway has charged, the deadline voids the payment and the redelivered capture is recorded and refunded: `PaymentInitiated`, `PaymentVoided`, `PaymentCaptured`, `PaymentRefunded`. With `StockReserved` refused, the step of `PaymentCaptured` is delivered again and the row still reads `AWAITING_PAYMENT` when the deadline claims it: the cancellation refunds the capture, and the reservation is never dispatched: the redelivered step finds the saga ended (a reservation already in flight at the claim would be refused by the fence). With the second line's `StockReserved` refused, the first line's reservation is released and the payment refunded, and the second line never reserves. In the first case the test also reads the saga through `GET /api/saga/fulfillments/{id}`: `"status": "COMPENSATED"`, the framework's, with `"fulfillmentStatus": "AWAITING_PAYMENT"`, the step the saga was waiting at when the deadline claimed it, which no event moved on.
 
 **A deadline can cancel an order that reads `CONFIRMED`.** The deadline holds until the saga applies `OrderConfirmed`, not until the order is confirmed. When the saga's runner applies that event late — a backlog on the saga subscription, a lease moving to another backend (Chapter 17) — the deadline can claim a saga whose order the read model already shows `CONFIRMED`, with its payment captured and its stock reserved. The order decider accepts the cancellation of a confirmed order, so the compensation's `CancelOrder` cancels it, and its undo refunds the payment and releases the stock: the order ends cancelled and refunded, never paid and unshipped. A client that reads `CONFIRMED` and ships the order meets this as a `400`, the deadline's cancellation having come first; one that ships first keeps the order, because the decider refuses to cancel a shipped order. The same deadline bounds a payment the gateway gives no answer for: the saga waits for it in `AWAITING_PAYMENT`, and at the deadline the order is cancelled and the pending payment voided (Step 5b).
 

@@ -602,8 +602,9 @@ class OrderCommandQueryE2EIT {
     assertThat(probe.events(OrderState.TYPE, oid)).isEmpty();
   }
 
-  // ---- Every cancellation of an order is undone through its OrderCancelled: the order
-  // cancellation process manager releases each line's stock and voids or refunds the payment. ----
+  // ---- Every cancellation of an order is undone through its event, OrderCancelled the first time
+  // and OrderCancellationReapplied after it: the order cancellation process manager releases each
+  // line's stock and voids or refunds the payment. ----
 
   @Test
   void cancellingAConfirmedOrderRefundsItsPaymentAndReleasesItsStock() {
@@ -667,8 +668,13 @@ class OrderCommandQueryE2EIT {
             });
   }
 
+  /**
+   * A second cancellation of a cancelled order is accepted and recorded as {@code
+   * OrderCancellationReapplied}: the order has one {@code OrderCancelled}, the outbox one {@code
+   * OrderCancelled} entry, and the payment is refunded once.
+   */
   @Test
-  void cancellingTwiceRefundsOnce() throws Exception {
+  void cancellingTwiceRefundsOnceAndPublishesOneCancellation() throws Exception {
     String oid = "q-o-cancel-twice-" + System.nanoTime();
     String cid = "q-o-cancel-twice-cust-" + System.nanoTime();
     String pid = "q-prod-cancel-twice-" + System.nanoTime();
@@ -688,11 +694,30 @@ class OrderCommandQueryE2EIT {
                     .as("the undo of both cancellations ran")
                     .isGreaterThanOrEqualTo(secondCancellation));
     assertThat(probe.eventTypes(OrderState.TYPE, oid))
-        .filteredOn("OrderCancelled"::equals)
-        .hasSize(2);
+        .containsExactly(
+            "OrderPlaced", "OrderConfirmed", "OrderCancelled", "OrderCancellationReapplied");
+    assertThat(outboxEntriesOf("OrderCancelled", oid))
+        .as("one published cancellation")
+        .isEqualTo(1);
     assertThat(probe.paymentEvents(oid))
         .containsExactly("PaymentInitiated", "PaymentCaptured", "PaymentRefunded");
     assertThat(probe.stockEventsOf(pid, oid)).containsExactly("StockReserved:1", "StockReleased:1");
+  }
+
+  /** The outbox entries of a payload type whose payload names the order. */
+  private int outboxEntriesOf(String payloadType, String orderId) throws Exception {
+    try (var conn = dataSource.getConnection();
+        var ps =
+            conn.prepareStatement(
+                "SELECT count(*) FROM outbox_events WHERE payload_type = ?"
+                    + " AND payload::jsonb->>'orderId' = ?")) {
+      ps.setString(1, payloadType);
+      ps.setString(2, orderId);
+      try (var rs = ps.executeQuery()) {
+        rs.next();
+        return rs.getInt(1);
+      }
+    }
   }
 
   @Test

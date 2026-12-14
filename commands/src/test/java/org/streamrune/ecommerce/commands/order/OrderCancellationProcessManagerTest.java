@@ -37,8 +37,9 @@ import org.streamrune.test.SagaEnvelopes;
 import org.streamrune.test.TestEventTypes;
 
 /**
- * Every {@code OrderCancelled} is undone line by line and then at the payment, each command a
- * continuation of the cancellation under a key of the cancellation event.
+ * Every {@code OrderCancelled} and every {@code OrderCancellationReapplied} is undone line by line
+ * and then at the payment, each command a continuation of the cancellation under a key of the
+ * cancellation event.
  */
 class OrderCancellationProcessManagerTest {
 
@@ -86,7 +87,11 @@ class OrderCancellationProcessManagerTest {
   }
 
   private void assertContinuation(EventEnvelope cause, SagaOrigin origin) {
-    assertThat(bus.commands()).hasSize(2);
+    assertContinuation(cause, origin, 2);
+  }
+
+  private void assertContinuation(EventEnvelope cause, SagaOrigin origin, int commands) {
+    assertThat(bus.commands()).hasSize(commands);
     for (StreamRuneContext.DispatchCause dispatched : bus.causes()) {
       assertThat(dispatched.causationId())
           .isEqualTo(CausationId.of(cause.metadata().eventId().value()));
@@ -125,6 +130,47 @@ class OrderCancellationProcessManagerTest {
   }
 
   @Test
+  void aReappliedCancellationIsUndoneLikeTheFirst() {
+    EventEnvelope reapplied =
+        SagaEnvelopes.causedBy(
+            OrderFulfillmentSaga.SAGA_TYPE,
+            SAGA,
+            ORDER,
+            new OrderEvent.OrderCancellationReapplied(
+                "o-1", "again", List.of(line("p1", 2), line("p2", 1))));
+    String eventId = reapplied.metadata().eventId().value();
+
+    manager.onEvents(List.of(reapplied));
+
+    assertThat(bus.commands())
+        .containsExactly(
+            new InventoryCommand.ReleaseStock("p1", "o-1"),
+            new InventoryCommand.ReleaseStock("p2", "o-1"),
+            new PaymentCommand.CancelPayment("pay-o-1", "again"));
+    assertThat(bus.keys())
+        .containsExactly(
+            new IdempotencyKey("order-cancel:" + eventId + ":line:0"),
+            new IdempotencyKey("order-cancel:" + eventId + ":line:1"),
+            new IdempotencyKey("order-cancel:" + eventId + ":payment"));
+    assertContinuation(reapplied, new SagaOrigin(OrderFulfillmentSaga.SAGA_TYPE, SAGA, 1), 3);
+  }
+
+  @Test
+  void theReappliedCancellationUsesKeysOfItsOwn() {
+    manager.onEvents(List.of(byARequest(cancellation("why", line("p1", 2)))));
+    List<IdempotencyKey> first = List.copyOf(bus.keys());
+    bus.clear();
+
+    manager.onEvents(
+        List.of(
+            byARequest(
+                new OrderEvent.OrderCancellationReapplied(
+                    "o-1", "again", List.of(line("p1", 2))))));
+
+    assertThat(bus.keys()).hasSize(2).doesNotContainAnyElementsOf(first);
+  }
+
+  @Test
   void aCancellationThatNamesNoLines_undoesNothing() {
     // An ADMIN cancellation of an id nobody placed: no payment, no reservation, and an id whose
     // payment id would not fit the 255 characters an id holds.
@@ -135,6 +181,11 @@ class OrderCancellationProcessManagerTest {
             new OrderEvent.OrderCancelled(unplaced, "why", List.of()));
 
     manager.onEvents(List.of(cancelled));
+    manager.onEvents(
+        List.of(
+            envelope(
+                StreamId.of(OrderState.TYPE, new AggregateId(unplaced)),
+                new OrderEvent.OrderCancellationReapplied(unplaced, "again", List.of()))));
 
     assertThat(bus.commands()).isEmpty();
   }

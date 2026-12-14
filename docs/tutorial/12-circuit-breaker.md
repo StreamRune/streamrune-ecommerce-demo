@@ -1362,7 +1362,7 @@ curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/ap
 # "AWAITING_PAYMENT"
 ```
 
-Turn the outage off. The breaker's probe is the first delivery after its 30-second cooldown, and every delivery without an answer doubled the subscription's wait before the next one, up to a minute, so the probe comes within about a minute and a half (the subscription's backoff, up to a minute, plus the cooldown): the gateway answers, the breaker closes, the payments are captured and the sagas carry on, so the orders end `CONFIRMED`. Until then the saga still reads `AWAITING_PAYMENT`; repeat the query. An outage longer than the saga's deadline (fifteen minutes) cancels its orders instead, and their pending payments are voided:
+Turn the outage off. The breaker's probe is the first delivery after its 30-second cooldown, and every delivery without an answer doubled the subscription's wait before the next one, up to a minute, so the probe comes within about a minute and a half (the subscription's backoff, up to a minute, plus the cooldown): the gateway answers, the breaker closes, the payments are captured and the sagas carry on, so the orders end `CONFIRMED`. Until then the saga still reads `AWAITING_PAYMENT`; repeat the query. An outage longer than the saga's deadline (fifteen minutes) cancels its orders instead, and their pending payments are voided; such a saga then reads `"status": "COMPENSATED"` with the step it waited at, `"fulfillmentStatus": "AWAITING_PAYMENT"` (Chapter 11, Step 8):
 
 ```bash
 curl -s -X POST -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/admin/payment-outage/toggle

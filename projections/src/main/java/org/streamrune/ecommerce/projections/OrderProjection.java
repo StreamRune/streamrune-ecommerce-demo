@@ -70,6 +70,9 @@ public class OrderProjection extends BaseProjection {
       case OrderEvent.OrderShipped e -> updateStatus(e.orderId(), OrderStatus.SHIPPED, at);
       case OrderEvent.OrderDelivered e -> updateStatus(e.orderId(), OrderStatus.DELIVERED, at);
       case OrderEvent.OrderCancelled e -> cancel(e.orderId(), e.reason(), at);
+      // A cancellation of an order already cancelled changes nothing the customer sees: the
+      // order stays CANCELLED with the reason of its OrderCancelled.
+      case OrderEvent.OrderCancellationReapplied e -> {}
     }
   }
 
@@ -93,9 +96,10 @@ public class OrderProjection extends BaseProjection {
   }
 
   /**
-   * The order cancelled, with the reason of its {@code OrderCancelled}. An order cancelled twice
-   * (its customer, then the fulfillment saga) shows the first cancellation's reason, even when that
-   * one gave none: the second cancellation changes nothing the customer sees.
+   * The order cancelled, with the reason of its {@code OrderCancelled}. An order has one: a later
+   * cancellation (its customer's, then the fulfillment saga's) is an {@code
+   * OrderCancellationReapplied}, which leaves the view as it is. A row already cancelled keeps its
+   * reason here too, even when that one gave none.
    */
   private void cancel(String id, String reason, Instant timestamp) {
     findById(id, OrderView.class)

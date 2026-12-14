@@ -324,10 +324,13 @@ import org.streamrune.ecommerce.domain.product.ProductEvent;
 /**
  * The storefront's product list. The product view also follows the inventory, so the cached list is
  * dropped on every event that changes a product's available units as well as on the catalogue's
- * events.
+ * events. The list is the same for every caller, a guest included, so it is cached once for all of
+ * them ({@code Scope.GLOBAL}): under the default {@code Scope.USER} a request without an identity
+ * bypasses the cache.
  */
 @Cacheable(
     ttlSeconds = 60,
+    scope = Cacheable.Scope.GLOBAL,
     invalidateOn = {
       ProductEvent.ProductCreated.class,
       ProductEvent.PriceUpdated.class,
@@ -517,6 +520,10 @@ import org.streamrune.ecommerce.domain.product.ProductEvent;
 /**
  * Curated, PII-safe outbox mapper for the e-commerce demo.
  *
+ * <p>Every published event is a business fact, once: an order's cancellation is its {@code
+ * OrderCancelled}, and {@code OrderCancellationReapplied}, the cancellation of an order already
+ * cancelled, is not published.
+ *
  * <p>ONLY the allowlisted integration events below are published to the broker. All {@code
  * CustomerEvent.*} types, the inventory's reservation events (they name the orders that reserve,
  * release, commit or are refused stock), {@code OrderPlaced} (carries {@code customerId}) and
@@ -554,6 +561,9 @@ public class EcommerceIntegrationEventMapper implements OutboxEventMapper {
                   new OrderCancelledDto(e.orderId(), e.reason()),
                   "OrderCancelled",
                   stream));
+      // A cancellation of an order already cancelled is not a business fact of its own: the
+      // order's one OrderCancelled is published, the repeat is not.
+      case OrderEvent.OrderCancellationReapplied e -> List.of();
 
       // --- Payment outcomes (PaymentInitiated excluded) ---
       case PaymentEvent.PaymentCaptured e ->
@@ -2388,7 +2398,7 @@ Your project needs no `.dockerignore` for these `COPY` lines. The demo's reposit
 
 The `notifications-service` deduplicates messages by `entryId` (the AMQP `messageId` property, set by `RabbitMqOutboxPublisher` to `entry.id().value()`). If the broker delivers a message twice — because the poller restarted after publishing but before marking it `DELIVERED` — the decider appends nothing for the second delivery (5b), and the service acks it.
 
-The entry id tells a delivery apart from another delivery of the same entry, not one fact from another fact. One order can publish `OrderCancelled` twice, as two entries: a customer who cancels while the saga still fulfills the order stores one, and the saga's own compensation stores the second ten to twenty seconds later (Chapter 11); a cancellation sent again stores one more each time, since the order decider appends `OrderCancelled` for a cancelled order too, so that every cancellation runs the undo. A consumer that acts on a cancellation — a refund at a payment provider, an e-mail to the customer — keys its effect by the order id, or it acts twice. The notifications service only records what arrives.
+The entry id tells a delivery apart from another delivery of the same entry, and every published event is a fact of its own. An order publishes `OrderCancelled` once: a customer who cancels while the saga still fulfills the order stores it, and the saga's own compensation, ten to twenty seconds later (Chapter 11), finds the order cancelled and stores `OrderCancellationReapplied`, which the mapper does not publish; a cancellation sent again stores one more `OrderCancellationReapplied`. The repeat still runs the undo of the order's money and stock, so a reservation the saga stored after the first undo is released, but it is no new business fact for a consumer. A consumer still keys its effect by the entry id, since the relay delivers an entry at least once. The notifications service only records what arrives.
 
 ### Step 6: Verify End-to-End Delivery
 
@@ -2486,7 +2496,7 @@ Nothing else releases a blocked stream: `OutboxStore.delete` refuses a `FAILED` 
 
 **`OutboxStore`** is the core interface. `PostgresOutboxStore` implements it using the `outbox_events` table. The auto-configured `postgresEventStoreFactory` discovers the `PostgresOutboxStore` and `OutboxEventMapper` beans, and arranges for every event append to call `mapper.toOutbox(envelope)`. If the mapper returns entries, they are inserted in the same JDBC transaction as the event append — so they commit (or roll back) together.
 
-**`OutboxEventMapper`** is the PII boundary. `EcommerceIntegrationEventMapper.toOutbox(EventEnvelope)` returns an empty list for excluded event types (`CustomerEvent.*`, `InventoryEvent.*`, `OrderPlaced`, `PaymentInitiated`) and a list with one compact integration DTO for allowed types (`OrderConfirmed`, `OrderShipped`, `OrderDelivered`, `OrderCancelled`, `PaymentCaptured`, `PaymentRefunded`, `PaymentVoided`, `PaymentFailed`, and the four `ProductEvent` variants). The DTO records carry only non-PII business fields — there is no `customerId`, no name, no email, no address.
+**`OutboxEventMapper`** is the PII boundary. `EcommerceIntegrationEventMapper.toOutbox(EventEnvelope)` returns an empty list for excluded event types (`CustomerEvent.*`, `InventoryEvent.*`, `OrderPlaced`, `PaymentInitiated`, and `OrderCancellationReapplied`, which repeats a cancellation the order's `OrderCancelled` already published) and a list with one compact integration DTO for allowed types (`OrderConfirmed`, `OrderShipped`, `OrderDelivered`, `OrderCancelled`, `PaymentCaptured`, `PaymentRefunded`, `PaymentVoided`, `PaymentFailed`, and the four `ProductEvent` variants). The DTO records carry only non-PII business fields — there is no `customerId`, no name, no email, no address.
 
 **`OutboxEntry`** is the record the poller reads. It carries an `id` (`OutboxEntryId` — a record wrapping a `String` value, used as the idempotency key), `payloadType` (e.g. `"OrderConfirmed"`), a JSON `payload` containing the integration DTO, a `streamId` ordering key — the event's own stream (mandatory on the demo's strict channel), and an `OutboxStatus`.
 

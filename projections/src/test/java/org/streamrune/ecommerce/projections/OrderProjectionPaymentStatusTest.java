@@ -109,10 +109,13 @@ class OrderProjectionPaymentStatusTest {
         new OrderEvent.OrderCancelled("o-1", "Insufficient stock for p-1: requested 2", List.of()));
     assertThat(projection.get("o-1").reason()).isEqualTo("Insufficient stock for p-1: requested 2");
 
-    process(new OrderEvent.OrderCancelled("o-1", "Order fulfillment did not complete", List.of()));
-    assertThat(projection.get("o-1").reason())
-        .as("a second cancellation keeps the first reason")
-        .isEqualTo("Insufficient stock for p-1: requested 2");
+    OrderView cancelled = projection.get("o-1");
+    process(
+        new OrderEvent.OrderCancellationReapplied(
+            "o-1", "Order fulfillment did not complete", List.of()));
+    assertThat(projection.get("o-1"))
+        .as("a reapplied cancellation changes nothing the customer sees")
+        .isEqualTo(cancelled);
 
     process(new PaymentEvent.PaymentInitiated("pay-o-1", "o-1", TWENTY));
     assertThat(projection.get("o-1").reason())
@@ -124,6 +127,9 @@ class OrderProjectionPaymentStatusTest {
   void aFirstCancellationWithoutAReasonIsNotOverwrittenByTheSecond() {
     process(placed("o-1"), new OrderEvent.OrderCancelled("o-1", null, List.of()));
 
+    process(
+        new OrderEvent.OrderCancellationReapplied(
+            "o-1", "Order fulfillment did not complete", List.of()));
     process(new OrderEvent.OrderCancelled("o-1", "Order fulfillment did not complete", List.of()));
 
     assertThat(projection.get("o-1").status()).isEqualTo(OrderStatus.CANCELLED);

@@ -145,6 +145,17 @@ class EcommerceIntegrationEventMapperTest {
   // --- excluded order events ---
 
   @Test
+  void orderCancellationReapplied_isNotPublished() {
+    // The order's one cancellation is its OrderCancelled; a repeat is no business fact of its own.
+    var event =
+        new OrderEvent.OrderCancellationReapplied(
+            "order-7",
+            "Order fulfillment did not complete",
+            List.of(new OrderEvent.OrderLine("p-1", 1, new Money(BigDecimal.TEN, "USD"))));
+    assertThat(mapper.toOutbox(envelope(event, stream(OrderState.TYPE, "order-7")))).isEmpty();
+  }
+
+  @Test
   void orderPlaced_carriesPII_returnsEmptyList() {
     // OrderPlaced carries customerId — must NEVER be published
     var event =

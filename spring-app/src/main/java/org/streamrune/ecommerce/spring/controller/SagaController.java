@@ -5,10 +5,10 @@ import java.util.Map;
 import javax.sql.DataSource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-import org.streamrune.core.saga.LoadedSaga;
 import org.streamrune.core.saga.SagaId;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.SagaType;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentDetail;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
 import org.streamrune.ecommerce.projections.access.FulfillmentSagaRows;
@@ -62,16 +62,18 @@ public class SagaController {
   }
 
   /**
-   * One saga. {@code 404} is the answer for a saga that does not exist to a caller who may read it:
-   * an {@code ADMIN}, or the customer of the order the id names. A customer gets {@code 403} for
-   * the saga of an order that is not theirs or has no read-model row, as for the order itself.
+   * One saga: its lifecycle {@code status} and the fields of its state ({@link
+   * OrderFulfillmentDetail}). {@code 404} is the answer for a saga that does not exist to a caller
+   * who may read it: an {@code ADMIN}, or the customer of the order the id names. A customer gets
+   * {@code 403} for the saga of an order that is not theirs or has no read-model row, as for the
+   * order itself.
    */
   @GetMapping("/{id}")
-  public ResponseEntity<OrderFulfillmentState> getSaga(@PathVariable String id) {
+  public ResponseEntity<OrderFulfillmentDetail> getSaga(@PathVariable String id) {
     queries.requireFulfillmentAccess(RequestCaller.current(), id);
     return sagaStore
         .load(new SagaId(id), FULFILLMENT, OrderFulfillmentState.class)
-        .map(LoadedSaga::state)
+        .map(OrderFulfillmentDetail::of)
         .map(ResponseEntity::ok)
         .orElse(ResponseEntity.notFound().build());
   }

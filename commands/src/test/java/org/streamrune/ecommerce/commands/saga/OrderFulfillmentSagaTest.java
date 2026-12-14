@@ -268,6 +268,7 @@ class OrderFulfillmentSagaTest {
     others.put(new OrderEvent.OrderPlaced("o-1", "c-1", List.of(), money), order);
     others.put(new OrderEvent.OrderShipped("o-1", List.of()), order);
     others.put(new OrderEvent.OrderDelivered("o-1"), order);
+    others.put(new OrderEvent.OrderCancellationReapplied("o-1", "again", List.of()), order);
     others.put(new PaymentEvent.PaymentInitiated("pay-o-1", "o-1", money), payment);
     others.put(new PaymentEvent.PaymentCaptured("pay-o-1", "o-1"), payment);
     others.put(new PaymentEvent.PaymentFailed("pay-o-1", "o-1", "declined"), payment);
@@ -763,6 +764,28 @@ class OrderFulfillmentSagaTest {
     assertThat(state.fulfillmentStatus()).isEqualTo(OrderFulfillmentStatus.COMPENSATING);
     assertThat(state.status()).isEqualTo(SagaStatus.COMPENSATING);
     assertThat(saga.handle(state, cancelled)).isEmpty();
+  }
+
+  // ---- A cancellation of an order already cancelled: the saga's compensation after its customer
+  // cancelled, or the customer's request after the saga cancelled. It changes nothing about the
+  // order, and the saga does not react to it in any status, whichever way it arrived: the saga
+  // reached its end through the order's OrderCancelled. ----
+
+  @ParameterizedTest
+  @EnumSource(OrderFulfillmentStatus.class)
+  void orderCancellationReapplied_changesNothingAndDispatchesNothing_inEveryStatus(
+      OrderFulfillmentStatus status) {
+    var state = stateOfOrderOne(status, List.of(), line("prod-1", 2));
+    var reapplied =
+        new OrderEvent.OrderCancellationReapplied(
+            "o-1", OrderFulfillmentSaga.COMPENSATION_REASON, List.of(line("prod-1", 2)));
+    var bySaga = causedBySagaOf("o-1", reapplied, OrderState.TYPE, "o-1");
+    var byRequest = envelope(reapplied, OrderState.TYPE, "o-1", "corr-of-a-request");
+
+    for (var delivered : List.of(bySaga, byRequest)) {
+      assertThat(saga.evolve(state, delivered)).isEqualTo(state);
+      assertThat(saga.handle(state, delivered)).isEmpty();
+    }
   }
 
   // ---- The payment decides once, while the saga waits for it. ----

@@ -13,17 +13,23 @@ import org.streamrune.ecommerce.domain.payment.PaymentCommand;
 import org.streamrune.ecommerce.domain.payment.PaymentIds;
 
 /**
- * Undoes an order's money and stock for every {@code OrderCancelled}, whoever cancelled the order:
- * its customer, an {@code ADMIN}, or the fulfillment saga's compensation. For each line it sends
- * {@code ReleaseStock}, then {@code CancelPayment} for the order's payment. Every command is safe
- * whether or not the step it undoes ran: a release with nothing reserved, and a cancellation of a
- * payment that is voided, refunded or failed, store nothing.
+ * Undoes an order's money and stock for every {@code OrderCancelled} and every {@code
+ * OrderCancellationReapplied}, whoever cancelled the order: its customer, an {@code ADMIN}, or the
+ * fulfillment saga's compensation. For each line it sends {@code ReleaseStock}, then {@code
+ * CancelPayment} for the order's payment. Every command is safe whether or not the step it undoes
+ * ran: a release with nothing reserved, and a cancellation of a payment that is voided, refunded or
+ * failed, store nothing.
+ *
+ * <p>An order has one {@code OrderCancelled}; a cancellation of an order that is already cancelled
+ * is an {@code OrderCancellationReapplied}. Its undo is what releases a reservation stored after
+ * the earlier undo ran: the fulfillment saga's {@code ReserveStock} can be in flight while the
+ * order is cancelled, and the saga's compensation, a {@code CancelOrder} of its own, follows.
  *
  * <p>Each command continues the event ({@link StreamRuneContext#continuing}) under a key derived
  * from the event's id and the line's index: a redelivery of the event is answered from the command
- * inbox, and another {@code OrderCancelled} of the same order is a new event with new keys, whose
- * undo stores only what the earlier one left. A cancellation of an order nobody placed carries no
- * lines, and there is nothing to undo.
+ * inbox, and the next cancellation of the same order is a new event with new keys, whose undo
+ * stores only what the earlier one left. A cancellation of an order nobody placed carries no lines,
+ * and there is nothing to undo.
  *
  * <p>A failure leaves {@link #onEvents}: the subscription keeps its checkpoint and delivers the
  * event again. None of the commands is refused by its decider in a consistent store, so a refusal
@@ -43,28 +49,31 @@ public final class OrderCancellationProcessManager implements EventListener {
   @Override
   public void onEvents(List<EventEnvelope> events) {
     for (EventEnvelope envelope : events) {
-      if (envelope.event() instanceof OrderEvent.OrderCancelled cancelled
-          && !cancelled.lines().isEmpty()) {
-        undo(envelope, cancelled);
+      switch (envelope.event()) {
+        case OrderEvent.OrderCancelled e -> undo(envelope, e.orderId(), e.reason(), e.lines());
+        case OrderEvent.OrderCancellationReapplied e ->
+            undo(envelope, e.orderId(), e.reason(), e.lines());
+        default -> {}
       }
     }
   }
 
-  private void undo(EventEnvelope envelope, OrderEvent.OrderCancelled cancelled) {
+  private void undo(
+      EventEnvelope envelope, String orderId, String reason, List<OrderEvent.OrderLine> lines) {
+    if (lines.isEmpty()) {
+      return;
+    }
     String eventId = envelope.metadata().eventId().value();
-    List<OrderEvent.OrderLine> lines = cancelled.lines();
     StreamRuneContext.continuing(envelope)
         .run(
             () -> {
               for (int i = 0; i < lines.size(); i++) {
                 commandBus.execute(
-                    new InventoryCommand.ReleaseStock(
-                        lines.get(i).productId(), cancelled.orderId()),
+                    new InventoryCommand.ReleaseStock(lines.get(i).productId(), orderId),
                     releaseKey(eventId, i));
               }
               commandBus.execute(
-                  new PaymentCommand.CancelPayment(
-                      PaymentIds.forOrder(cancelled.orderId()), cancelled.reason()),
+                  new PaymentCommand.CancelPayment(PaymentIds.forOrder(orderId), reason),
                   paymentKey(eventId));
             });
   }

@@ -786,8 +786,9 @@ class OrderControllerIT extends AbstractIntegrationTest {
     assertThat(probe.events(OrderState.TYPE, oid)).isEmpty();
   }
 
-  // ---- Every cancellation of an order is undone through its OrderCancelled: the order
-  // cancellation process manager releases each line's stock and voids or refunds the payment. ----
+  // ---- Every cancellation of an order is undone through its event, OrderCancelled the first time
+  // and OrderCancellationReapplied after it: the order cancellation process manager releases each
+  // line's stock and voids or refunds the payment. ----
 
   @Test
   void cancellingAConfirmedOrderRefundsItsPaymentAndReleasesItsStock() {
@@ -851,8 +852,13 @@ class OrderControllerIT extends AbstractIntegrationTest {
             });
   }
 
+  /**
+   * A second cancellation of a cancelled order is accepted and recorded as {@code
+   * OrderCancellationReapplied}: the order has one {@code OrderCancelled}, the outbox one {@code
+   * OrderCancelled} entry, and the payment is refunded once.
+   */
   @Test
-  void cancellingTwiceRefundsOnce() throws Exception {
+  void cancellingTwiceRefundsOnceAndPublishesOneCancellation() throws Exception {
     String oid = "o-cancel-twice-" + System.nanoTime();
     String cid = "o-cancel-twice-cust-" + System.nanoTime();
     String pid = "prod-cancel-twice-" + System.nanoTime();
@@ -872,11 +878,32 @@ class OrderControllerIT extends AbstractIntegrationTest {
                     .as("the undo of both cancellations ran")
                     .isGreaterThanOrEqualTo(secondCancellation));
     assertThat(probe.eventTypes(OrderState.TYPE, oid))
-        .filteredOn("OrderCancelled"::equals)
-        .hasSize(2);
+        .containsExactly(
+            "OrderPlaced", "OrderConfirmed", "OrderCancelled", "OrderCancellationReapplied");
+    assertThat(outboxEntriesOf("OrderCancelled", oid))
+        .as("one published cancellation")
+        .isEqualTo(1);
     assertThat(probe.paymentEvents(oid))
         .containsExactly("PaymentInitiated", "PaymentCaptured", "PaymentRefunded");
     assertThat(probe.stockEventsOf(pid, oid)).containsExactly("StockReserved:1", "StockReleased:1");
+    awaitOrderStatus(oid, OrderStatus.CANCELLED);
+    assertThat(fetchOrder(oid).reason()).isEqualTo("changed my mind");
+  }
+
+  /** The outbox entries of a payload type whose payload names the order. */
+  private int outboxEntriesOf(String payloadType, String orderId) throws Exception {
+    try (var conn = dataSource.getConnection();
+        var ps =
+            conn.prepareStatement(
+                "SELECT count(*) FROM outbox_events WHERE payload_type = ?"
+                    + " AND payload::jsonb->>'orderId' = ?")) {
+      ps.setString(1, payloadType);
+      ps.setString(2, orderId);
+      try (var rs = ps.executeQuery()) {
+        rs.next();
+        return rs.getInt(1);
+      }
+    }
   }
 
   @Test
@@ -914,7 +941,8 @@ class OrderControllerIT extends AbstractIntegrationTest {
    * A customer cancels while the saga's reservation step is still running: the second product's
    * {@code StockReserved} is refused until the cancellation's undo has run, so the undo releases
    * the first product only. The reservation the step then stores at the second product is released
-   * by the undo of the saga's own cancellation, which a cancelled order accepts.
+   * by the undo of the saga's own cancellation, which a cancelled order accepts as {@code
+   * OrderCancellationReapplied}.
    */
   @Test
   void aReservationStoredAfterTheCustomersCancellation_isReleasedByTheSagasCancellation()
@@ -968,11 +996,20 @@ class OrderControllerIT extends AbstractIntegrationTest {
     assertThat(
             probe.events(OrderState.TYPE, oid).stream()
                 .map(EventEnvelope::event)
-                .filter(OrderEvent.OrderCancelled.class::isInstance)
-                .map(e -> ((OrderEvent.OrderCancelled) e).reason())
+                .map(
+                    e ->
+                        switch (e) {
+                          case OrderEvent.OrderCancelled c -> "OrderCancelled:" + c.reason();
+                          case OrderEvent.OrderCancellationReapplied r ->
+                              "OrderCancellationReapplied:" + r.reason();
+                          default -> e.getClass().getSimpleName();
+                        })
+                .filter(type -> type.startsWith("OrderCancel"))
                 .toList())
         .as("the customer's cancellation, then the saga's")
-        .containsExactly("changed my mind", OrderFulfillmentSaga.COMPENSATION_REASON);
+        .containsExactly(
+            "OrderCancelled:changed my mind",
+            "OrderCancellationReapplied:" + OrderFulfillmentSaga.COMPENSATION_REASON);
     assertThat(probe.inventory(second).available()).isEqualTo(5);
     assertThat(probe.inventory(first).available()).isEqualTo(5);
   }

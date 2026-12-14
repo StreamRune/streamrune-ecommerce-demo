@@ -58,6 +58,15 @@ import org.streamrune.ecommerce.domain.saga.OrderFulfillmentStatus;
  * of a shipped order is refused, and a release and a refund dispatched next to it would undo an
  * order that is shipped. Through the cancellation's event, a refused cancellation undoes nothing.
  *
+ * <p><b>An order cancelled already.</b> When the customer cancelled first, the compensation's
+ * {@code CancelOrder} finds the order cancelled and records {@code OrderCancellationReapplied}, not
+ * a second {@code OrderCancelled}: the order has one cancellation, which is what the read model
+ * shows and the outbox publishes. The process manager undoes the money and the stock for that event
+ * too, which releases a reservation the saga's {@code ReserveStock} stored after the customer's
+ * cancellation was undone. The saga does not react to it: it reaches its end through the {@code
+ * OrderCancelled} it saw before, and the framework ends the compensation episode {@code
+ * COMPENSATED} once the compensation's command is stored.
+ *
  * <p>Correlation: an event reaches this saga in one of two ways, and neither reads the event's
  * correlation id.
  *
@@ -435,11 +444,12 @@ public class OrderFulfillmentSaga
   /**
    * The compensation in every state: cancel the order. A pure function of the state, the same list
    * on every resume, with a constant reason. The cancellation is the order's {@code
-   * OrderCancelled}, and {@code OrderCancellationProcessManager} releases the order's stock and
-   * voids or refunds its payment for every {@code OrderCancelled}, this one included — so the undo
-   * covers every forward command stored before the claim, whatever the row recorded of it. When the
-   * order has shipped meanwhile, the cancellation is refused, the episode ends {@code FAILED}, and
-   * nothing is undone: the order is shipped and paid for.
+   * OrderCancelled}, or its {@code OrderCancellationReapplied} when the order was cancelled
+   * already, and {@code OrderCancellationProcessManager} releases the order's stock and voids or
+   * refunds its payment for each of the two, this one included — so the undo covers every forward
+   * command stored before the claim, whatever the row recorded of it. When the order has shipped
+   * meanwhile, the cancellation is refused, the episode ends {@code FAILED}, and nothing is undone:
+   * the order is shipped and paid for.
    */
   @Override
   public List<SagaCommand> compensate(

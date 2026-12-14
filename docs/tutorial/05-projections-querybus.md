@@ -90,6 +90,7 @@ import org.streamrune.ecommerce.domain.product.ProductEvent;
 
 @Cacheable(
     ttlSeconds = 60,
+    scope = Cacheable.Scope.GLOBAL,
     invalidateOn = {
       ProductEvent.ProductCreated.class,
       ProductEvent.PriceUpdated.class,
@@ -102,7 +103,7 @@ public record ListProducts()
 
 The record implements the framework's `Query<R>` marker, where `R` is the result type the query resolves to — here `List<ProductView>`. This is what makes the `QueryBus` type-safe: `register(ListProducts.class, ...)` binds the handler's return type to `List<ProductView>` at compile time, and `dispatch(new ListProducts())` returns `List<ProductView>` with no cast at the call site. (`ListProducts` carries no fields, so it uses the fully-qualified type names inline rather than adding imports.)
 
-The `@Cacheable` annotation is picked up automatically by `CachingQueryBus`. It says: cache the result of `ListProducts` for 60 seconds, and invalidate the cache whenever any of those three event types is written to the store. You do not need to write any cache management code — the bus handles it.
+The `@Cacheable` annotation is picked up automatically by `CachingQueryBus`. It says: cache the result of `ListProducts` for 60 seconds, once for every caller (`Scope.GLOBAL`), and invalidate the cache whenever any of those three event types is written to the store. You do not need to write any cache management code — the bus handles it. The scope matters because the storefront lists products to guests: under the default `Scope.USER` the bus keys an entry by the caller's user id, and a request without one bypasses the cache (the bus logs a `WARN` the first time). The product list is the same for everybody, so one shared entry is right.
 
 ### Step 3 — Create `ProductProjection`
 
@@ -617,7 +618,7 @@ You should see one row per product: `p-1` and `p-2`, `p-valid` from chapter 3 an
 - **Two checkpoint tables.** The read-model store keeps the checkpoints of its projections in `readmodel_checkpoint`, committed in one transaction with their read models; the event store's `subscription_checkpoint` (`PostgresOffsetStore`) keeps the positions of event subscriptions and of projections that write elsewhere. A runner always reads a registration's checkpoint from the table its processor writes.
 - **`QueryBus`** and **`QueryHandler`** form the read-side routing layer, mirroring `CommandBus` and `Decider` on the write side. `SimpleQueryBus` is the in-process implementation: register handlers at startup with `register(Class, QueryHandler)`, then dispatch queries at runtime with `dispatch(query)`.
 - **`CachingQueryBus`** is a decorator that wraps any `QueryBus`. It caches responses for query types annotated with `@Cacheable` using Caffeine, with TTL and maximum entry count configured by the annotation.
-- **`@Cacheable`** declares caching policy directly on the query record. The `ttlSeconds` attribute controls expiry; `invalidateOn` lists the event types that should flush the cache when they are written to the store. A `scope` attribute (default `Scope.USER`) also partitions cache entries per calling user so one user's results are never served to another; `ListProducts` is an anonymous list endpoint, so it relies on the default and serves a single shared partition — switch to `Scope.GLOBAL` only when you are sure the result is identical for every caller.
+- **`@Cacheable`** declares caching policy directly on the query record. The `ttlSeconds` attribute controls expiry; `invalidateOn` lists the event types that should flush the cache when they are written to the store. A `scope` attribute (default `Scope.USER`) partitions cache entries per calling user so one user's results are never served to another, and a caller without an identity bypasses the cache. `ListProducts` serves guests and its result is identical for every caller, so it declares `Scope.GLOBAL`; use it only when that holds.
 - **`CacheInvalidator`** is obtained from the `CachingQueryBus` and wired into the event pipeline. When the event store emits a batch of new events, `CacheAwareProjection` calls `invalidator.onEventsProcessed(batch)`, which checks each event type against every registered `@Cacheable.invalidateOn` list and evicts matching caches.
 - **`MultiProjectionRunner`** runs every projection on a virtual thread of its own, each with its own checkpoint in the store it is registered on (`readModelStore.checkpointTarget()`); a `TRANSACTIONAL_LOCAL` registration commits the read-model write and the checkpoint in one transaction.
 - The **decoration order** matters: `CachingQueryBus → SimpleQueryBus` in this chapter. In chapter 10 it becomes `AuditingQueryBus → CachingQueryBus → SimpleQueryBus` — the audit bus wraps the caching bus, so cache hits are never logged (only uncached dispatches hit the handler and get audited). Each decorator is independently testable.

@@ -1590,7 +1590,8 @@ def check(run, stop_apps=None):
       WITH st AS (SELECT DISTINCT ON (aggregate_id) aggregate_id AS id,
                     CASE event_type WHEN 'OrderPlaced' THEN 'CREATED' WHEN 'OrderConfirmed' THEN 'CONFIRMED'
                       WHEN 'OrderShipped' THEN 'SHIPPED' WHEN 'OrderDelivered' THEN 'DELIVERED'
-                      WHEN 'OrderCancelled' THEN 'CANCELLED' END AS status
+                      WHEN 'OrderCancelled' THEN 'CANCELLED' WHEN 'OrderCancellationReapplied' THEN 'CANCELLED'
+                    END AS status
                     FROM event_stream WHERE aggregate_type = 'order' ORDER BY aggregate_id, global_offset DESC),
            pay AS (SELECT DISTINCT ON (payload->>'orderId') payload->>'orderId' AS id,
                     CASE event_type WHEN 'PaymentInitiated' THEN 'PENDING' WHEN 'PaymentCaptured' THEN 'CAPTURED'
