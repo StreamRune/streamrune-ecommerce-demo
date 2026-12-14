@@ -743,7 +743,6 @@ import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.ProjectionName;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.upcasting.EventUpcaster;
@@ -1360,8 +1359,6 @@ public class StreamRuneConfig {
             .decider(orderFulfillmentSaga)
             .sagaStore(sagaStore)
             .commandBus(commandBus)
-            // The saga runner stores its rows under the state class; the sweep selects by it.
-            .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
             .sagaRunner(orderFulfillmentSagaRunner)
             .pollInterval(pollInterval)
             .metrics(metrics.getIfAvailable(() -> StreamRuneMetrics.NOOP))

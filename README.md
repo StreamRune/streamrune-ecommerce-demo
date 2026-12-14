@@ -131,7 +131,7 @@ docker compose --profile tracing down -v
 
 ## API
 
-All three apps expose the same REST API. The `X-User-Id` and `X-User-Role` headers control identity and authorization: `X-User-Id` says who is calling, `X-User-Role` which role they hold (`ADMIN`, `CUSTOMER`; anything else is a guest). `X-Trace-Id` and `X-Correlation-Id` are optional (auto-generated if missing). Both are tracing metadata a client chooses: a correlation id addresses nothing. The reply to a fulfillment saga's own command reaches that saga through the origin the command bus stores with the event, and a confirmation or cancellation a request causes reaches the saga of the order the event names. One form of correlation id is reserved: a request whose `X-Correlation-Id` starts with `streamrune:` (the framework binds `streamrune:saga:<sagaId>` around a saga's commands) is answered `400` with a plain-text body.
+All three apps expose the same REST API. The `X-User-Id` and `X-User-Role` headers control identity and authorization: `X-User-Id` says who is calling, `X-User-Role` which role they hold (`ADMIN`, `CUSTOMER`; anything else is a guest). `X-Trace-Id` and `X-Correlation-Id` are optional (auto-generated if missing). Both are tracing metadata a client chooses: a correlation id addresses nothing. The reply to a fulfillment saga's own command reaches that saga through the origin the command bus stores with the event, and a confirmation or cancellation a request causes reaches the saga of the order the event names. One form of correlation id is reserved: a request whose `X-Correlation-Id` starts with `streamrune:` (the framework binds `streamrune:saga:<sagaType>:<sagaId>` around a saga's commands) is answered `400` with a plain-text body.
 
 > **Demo shortcuts, not a pattern.** The apps run in StreamRune's trusted-gateway mode (`streamrune.security.trust-user-id-header=true`): `X-User-Id` is the identity because the demo stands in for a gateway that would authenticate every caller, set the header itself and strip any value a client sent. Without the flag the framework ignores the header. The role comes straight from `X-User-Role` through the demo's `HeaderUserRoleResolver`, which anyone can set to `ADMIN`; a real deployment derives roles from the authenticated identity. See [Chapter 9 of the tutorial](docs/tutorial/09-authorization.md).
 
@@ -209,7 +209,7 @@ All of these answer `403` to everyone but an `ADMIN` (the role together with `X-
 | `GET` | `/api/audit/commands?limit=100` | The command audit log: who sent which command to which aggregate |
 | `GET` | `/api/admin/circuit-breaker`, `/api/admin/payment-failure`, `/api/admin/payment-outage` | Breaker states, the payment-failure flag (the gateway declines every payment) and the outage flag (the gateway answers no call) |
 | `GET` | `/api/admin/dead-letters`, `/api/admin/outbox`, `/api/admin/outbox/failed`, `/api/admin/saga-dead-letters`, `/api/admin/sagas/faulted` | Dead-lettered commands, outbox entries, quarantined saga events, faulted sagas |
-| `POST` | `/api/admin/dead-letters/{id}/retry` | Replays one dead-lettered command: `200` `REPLAYED`. A command that ran without an idempotency key (or whose key may be gone from the inbox) answers `409` with the reason until it is sent with `?force=true`, which the audit log records under the caller (`DLQ_FORCED_REPLAY`) before the replay runs; `404` without an entry, `503` with `Retry-After` while the bus admits nothing more (`ADMISSION_REFUSED`) or while this backend's code reads the command's events at an older schema than they were stored with, during a rolling deployment (`READER_BEHIND`; the entry keeps its attempt count and is replayed again after its backoff). The dead-letter runner replays keyed entries on its own schedule and leaves unkeyed ones to this endpoint |
+| `POST` | `/api/admin/dead-letters/{id}/retry` | Replays one dead-lettered command: `200` `REPLAYED`. A command that ran without an idempotency key (or whose key may be gone from the inbox) answers `409` with the reason until it is sent with `?force=true`, which the audit log records under the caller (`DLQ_FORCED_REPLAY`) before the replay runs; `404` without an entry, `503` with `Retry-After` while the bus admits nothing more (`ADMISSION_REFUSED`) or while this backend's code reads the command's events at an older schema than they were stored with, during a rolling deployment (`READER_BEHIND`), or while no command of this backend's release answers to the entry's stored command name (`UNKNOWN_COMMAND_TYPE`; in both cases the entry keeps its attempt count and is replayed again after its backoff). The dead-letter runner replays keyed entries on its own schedule and leaves unkeyed ones to this endpoint |
 | `DELETE` | `/api/admin/dead-letters/{id}` | Discards a dead-lettered command whose effect is present (its caller already retried it), so that nothing replays it: `200` `DISCARDED`, `404` without an entry. Recorded in the audit log under the caller (`DLQ_DISCARDED`) before the entry is removed |
 | `POST`, `DELETE` | `/api/admin/…`, `/api/saga/fulfillments/{id}/inject-failure` | The other recovery operations, the payment-failure toggle and the payment-outage toggle (tutorial chapters 11 to 14) |
 | `GET` | `/api/admin/health` | `{"status":"UP"}`, open to every caller |
@@ -346,13 +346,13 @@ bash scripts/native-image-smoke-test.sh spring
 It starts PostgreSQL (port 5433, an empty database) and RabbitMQ (port 5672) in Docker, runs the
 binary, and checks health, that the binary created the schema at startup (the framework registers
 its migration scripts as native-image resources), a command-to-read-model round trip, the replay of a
-dead-lettered `InventoryCommand$ReceiveShipment` through `POST /api/admin/dead-letters/{id}/retry`,
+dead-lettered `ReceiveShipment` through `POST /api/admin/dead-letters/{id}/retry`,
 a product with a 1.5 MiB description written and read back, an order its fulfillment saga takes
 to `COMPLETED`, and the customer's order list read as one page (`GET /api/orders?page=0&size=1`,
 which the binary writes as an `OrderPage`). It prints the binary's resident memory
 after startup and after these checks, in CI also in the job summary. The replay check proves that the
-dead-letter runner's `registerCommand(InventoryCommand.class)` expanded the sealed root in the
-native image: GraalVM lists a sealed type's permitted subclasses only when the sealed type itself
+command bus expanded the sealed root `InventoryCommand` in the native image, so that the
+dead-letter runner reads the entry's command name back as `ReceiveShipment`: GraalVM lists a sealed type's permitted subclasses only when the sealed type itself
 is registered for reflection, which `EcommerceNativeHints` does through
 `StreamRuneRuntimeHints.registerDomainPackages`. The saga check proves that the binary writes and
 reads the saga origin in an event's metadata: without it the replies to the saga's commands would

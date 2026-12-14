@@ -157,7 +157,7 @@ StreamRuneTracing tracing, // a new parameter of each bean method below
 - **`commandBus`**: `.tracing(tracing)` after `.interceptors(...)`. The builder adds the framework's `TracingCommandInterceptor` ahead of every listed interceptor, in the outermost slot of the canonical order (`CommandInterceptorOrdering.ORDER_TRACING`), even though the bus is given an explicit list, so the `command/<CommandType>` span covers auditing, authorization and validation too. Do not list the interceptor yourself.
 - **`aggregateLocker`**: `traced(tracing)` returns a locker on the same pool that starts a `lock/acquire` span around each acquisition. The bus does not trace a locker it is given, so the bean is the traced one (Step 4b shows the whole method).
 - **`projectionRunner`**: `.tracing(tracing)` decorates each projection it runs, which then starts a `projection/<name>/process` span per batch.
-- **`orderFulfillmentSagaRunner`** and **`orderFulfillmentTimeoutRunner`**: `.tracing(tracing)`. The runner starts a `saga/<SagaType>/step` span for each event it handles, the timeout runner a `saga/<SagaType>/timeout` span for each saga it times out, and a compensation runs in a `saga/<SagaType>/compensate` span. The saga type is the state class's name, `org.streamrune.ecommerce.commands.saga.OrderFulfillmentState`.
+- **`orderFulfillmentSagaRunner`** and **`orderFulfillmentTimeoutRunner`**: `.tracing(tracing)`. The runner starts a `saga/<SagaType>/step` span for each event it handles, the timeout runner a `saga/<SagaType>/timeout` span for each saga it times out, and a compensation runs in a `saga/<SagaType>/compensate` span. The saga type is the saga's name, `order-fulfillment` (`OrderFulfillmentSaga.sagaType()`, Chapter 11).
 - **The four `PollingEventSubscription` beans** (`orderFulfillmentSagaSubscription`, `paymentProcessSubscription`, `orderCancellationSubscription`, `orderShipmentSubscription`): `.tracing(tracing)` wraps the listener, which starts a `subscription/<name>/deliver` span for each batch it delivers.
 
 The listing of `StreamRuneConfig` at the end of the chapter has every one of them.
@@ -300,7 +300,7 @@ http post /api/orders                          SERVER    Spring MVC, through Mic
 
 **What follows, in traces of their own.** Everything the order sets off runs later, on other threads, and starts a trace of its own. The bus stores the span of each command in the metadata of the events it appends, and a span that handles those events carries a *link* to it; Jaeger shows a link under the span's *References*, and opens the linked trace from there:
 
-- `subscription/order-fulfillment-saga/deliver` (kind `CONSUMER`, `streamrune.batch.size`) delivers a batch of events to the saga runner, linked to the command of its first event. Under it, `saga/org.streamrune.ecommerce.commands.saga.OrderFulfillmentState/step` handles `OrderPlaced`, with `streamrune.saga.id=fulfillment-o-trace-1` and `streamrune.saga.step.outcome=ADVANCED`, linked to `command/PlaceOrder`. The command the step dispatches runs on the saga's thread, so `command/InitiatePayment` and its lock, load and append nest under the step. A batch with the events of several sagas holds one `saga/…/step` span per event under the one delivery span, and the steps of different sagas overlap in time, up to four at once: each runs on a worker thread, which the runner hands the delivery's trace context, and the delivery span ends after the last of them.
+- `subscription/order-fulfillment-saga/deliver` (kind `CONSUMER`, `streamrune.batch.size`) delivers a batch of events to the saga runner, linked to the command of its first event. Under it, `saga/order-fulfillment/step` handles `OrderPlaced`, with `streamrune.saga.id=fulfillment-o-trace-1` and `streamrune.saga.step.outcome=ADVANCED`, linked to `command/PlaceOrder`. The command the step dispatches runs on the saga's thread, so `command/InitiatePayment` and its lock, load and append nest under the step. A batch with the events of several sagas holds one `saga/…/step` span per event under the one delivery span, and the steps of different sagas overlap in time, up to four at once: each runs on a worker thread, which the runner hands the delivery's trace context, and the delivery span ends after the last of them.
 - `subscription/payment-process-manager/deliver` holds `command/CapturePayment`, whose append writes the payment's outbox entry (`streamrune.outbox.entry.count=1`).
 - The next steps of the saga follow the same shape: one linked to `CapturePayment` dispatches `command/ReserveStock`, one linked to `ReserveStock` dispatches `command/ConfirmOrder`, and the last, linked to `ConfirmOrder`, ends with `streamrune.saga.step.outcome=COMPLETED`.
 - `outbox/relay` covers one batch the outbox poller claimed, with `streamrune.outbox.published` and `streamrune.outbox.failed`. Under it, one `outbox/publish` (kind `PRODUCER`) per entry hands it to RabbitMQ, with `streamrune.outbox.entry.id` and `streamrune.outbox.payload.type` (`PaymentCaptured`, `OrderConfirmed`), linked to the command whose append wrote the entry.
@@ -1607,7 +1607,6 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.ProjectionName;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.upcasting.EventUpcaster;
@@ -2166,14 +2165,16 @@ public class StreamRuneConfig {
   }
 
   /**
-   * Replays dead-lettered commands. Registers the same five sealed command roots the command bus
-   * routes to deciders, so any command of the five aggregates resolves: a dead-letter entry names
-   * the CONCRETE command class, and {@code registerCommand} expands a sealed root into every
-   * command it permits. In a GraalVM native image that expansion reads {@code
-   * getPermittedSubclasses()}, which works only for a root registered for reflection — {@link
-   * EcommerceNativeHints} registers the roots through {@code
-   * StreamRuneRuntimeHints.registerDomainPackages}. A root the image cannot expand makes {@code
-   * registerCommand} refuse to start the app instead of registering the root alone.
+   * Replays dead-lettered commands. A dead-letter entry stores the command's name, {@code
+   * ShipOrder} or {@code ReserveStock}, and the runner reads it back through the registry of the
+   * {@link #commandBus} it replays on: the names the bus derives from its five sealed command
+   * roots, one per concrete command, the simple class name by default. An entry under a name no
+   * command answers to stays in the queue, counts no attempt and is reported ({@code
+   * streamrune.dlq.unknown_command_type}). In a GraalVM native image the bus reads {@code
+   * getPermittedSubclasses()} of every root when it is built, which works only for a root
+   * registered for reflection — {@link EcommerceNativeHints} registers the roots through {@code
+   * StreamRuneRuntimeHints.registerDomainPackages}; a root the image cannot expand stops the bus
+   * from being built.
    *
    * <p>The runner reads the entries with the same kind of mapper the {@link #commandBus} writes
    * them with, so the {@code @Encrypted} fields decrypt to the original values. A plain mapper
@@ -2212,11 +2213,6 @@ public class StreamRuneConfig {
             .deadLetterQueue(dlq)
             .commandBus(commandBus)
             .objectMapper(DeadLetterRetryRunner.createObjectMapper(cryptoEngine))
-            .registerCommand(ProductCommand.class)
-            .registerCommand(OrderCommand.class)
-            .registerCommand(CustomerCommand.class)
-            .registerCommand(PaymentCommand.class)
-            .registerCommand(InventoryCommand.class)
             // The policy and the window the command bus answers a keyed re-send by.
             .policy(DeadLetterRetryPolicy.DEFAULT)
             // The window the inbox sweeper prunes with: a keyed entry older than it is refused.
@@ -2368,8 +2364,6 @@ public class StreamRuneConfig {
             .decider(orderFulfillmentSaga)
             .sagaStore(sagaStore)
             .commandBus(commandBus)
-            // The saga runner stores its rows under the state class; the sweep selects by it.
-            .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
             .sagaRunner(orderFulfillmentSagaRunner)
             .pollInterval(pollInterval)
             .metrics(metrics.getIfAvailable(() -> StreamRuneMetrics.NOOP))
@@ -2692,7 +2686,7 @@ Expected response shape:
 }
 ```
 
-The `details` also hold one `relay.<name>` block for each retention sweeper, for the saga compensation-retry sweeper and for the saga's timeout runner (`relay.outbox-retention-sweeper`, `relay.inbox-retention-sweeper`, `relay.dead-letter-retention-sweeper`, `relay.saga-dead-letter-retention-sweeper`, and `relay.saga-compensation-retry:` and `relay.saga-timeout:` each followed by the saga state class), shortened here. The timeout runner is the application's (Chapter 11, Step 6); the integration finds the `SagaTimeoutRunner` bean and registers it like the relays it builds itself, so a timeout runner whose poll thread died turns the component `DOWN`. Once Step 6b has switched the per-stream SSE endpoint on, one more block appears, `relay.sse-event-feed`: the framework reports the feed of that endpoint like its other polling threads, `DOWN` when the thread has died, because the endpoint would go on admitting clients while no event reached them. `StreamRuneHealthIT` checks this list.
+The `details` also hold one `relay.<name>` block for each retention sweeper, for the saga compensation-retry sweeper and for the saga's timeout runner (`relay.outbox-retention-sweeper`, `relay.inbox-retention-sweeper`, `relay.dead-letter-retention-sweeper`, `relay.saga-dead-letter-retention-sweeper`, and `relay.saga-compensation-retry:` and `relay.saga-timeout:` each followed by the saga's name, `order-fulfillment`), and one for the watch over the saga names the saga stores hold, `relay.saga-types` (Chapter 14, Step 3c), shortened here. The timeout runner is the application's (Chapter 11, Step 6); the integration finds the `SagaTimeoutRunner` bean and registers it like the relays it builds itself, so a timeout runner whose poll thread died turns the component `DOWN`. Once Step 6b has switched the per-stream SSE endpoint on, one more block appears, `relay.sse-event-feed`: the framework reports the feed of that endpoint like its other polling threads, `DOWN` when the thread has died, because the endpoint would go on admitting clients while no event reached them. `StreamRuneHealthIT` checks this list.
 
 Eight subscriptions are registered, each with its role: `order-fulfillment-saga`, `payment-process-manager`, `order-cancellation` and `order-shipment` — the saga's and those of its three process managers (Chapter 11, Steps 5b, 5c and 6) — and the four projections, `products`, `orders`, `customers` and `inventory`, of which the sample shows the first (Chapter 11 gives the projection runner its lease). Each is built with `.healthContributor(...)`, so it registers with the auto-configured `SubscriptionHealthContributor` when it starts and adds a `subscription.<name>` block: `state` (`RUNNING`, `PAUSED`, `STOPPED`), `lag` (the events between its checkpoint and the head of the store), `errorCount`, `status`, and `role`, the subscription's role under its lease. A projection's block adds `store`, the name of the read-model store it is routed to (`postgres` for all four here; the saga and process-manager blocks carry none), and its `lag` is measured against the checkpoint kept in that store. With one backend all eight read `LEADING`. With two (Chapter 17) one backend reads `LEADING` and the other `STANDBY`; a standby is `RUNNING`, has no delivery errors and shares the leader's lag — the checkpoint is shared — so it reads `UP` while some backend leads and keeps up, and `DEGRADED` on both once the shared lag crosses `streamrune.subscription.health.lag-threshold` (1000 events unless configured). A listener that keeps failing — the payment process manager on a capture the store refuses, say — still shows first in the application log, as the poll loop's `ERROR` line for every attempt (Chapter 11, Step 5b): the block records it too. A subscription registered with `.healthContributor(...)` wraps its listener itself, so each page the listener throws on adds one to `errorCount`, and so does each read of the event stream that fails (an event of the page that no replica can read, say), and the block reads `DEGRADED` from the first of either; a page the listener returns from clears the delivery errors, a read that succeeds ends the run of failed reads, and the status then follows the other rules again: `DEGRADED` while the lag is at the threshold or the subscription is paused, `DOWN` only when it is stopped or has halted for good (errors alone never make it `DOWN`), otherwise `UP`. A standby delivers no page, so it reports `errorCount` `0` and counts afresh when it leads again. The checkpoint does not move past the failing event, so the block's `lag` also grows with every event stored after it, and crossing the threshold is a second reason for `DEGRADED`, independent of the errors. The demo's `MultiProjectionRunner` hands the contributor to the runner of each projection, which registers under the projection's name (the framework's `SseEventFeed` is not a subscription of that contributor; it is the `relay.sse-event-feed` block above). `StreamRuneHealthIT` checks the eight subscription blocks, and the Quarkus and Micronaut `ObservabilitySmokeSuiteIT` check that the four subscriptions are registered and lead. The role is `UNGATED` for a subscription that takes no lease, and `NOT_REPORTED` for a registration that reports none.
 
@@ -2745,7 +2739,7 @@ curl -s http://localhost:8080/actuator/metrics/streamrune.saga.steps.in_flight |
     {
       "tag": "saga.type",
       "values": [
-        "org.streamrune.ecommerce.commands.saga.OrderFulfillmentState"
+        "order-fulfillment"
       ]
     }
   ],
@@ -2777,7 +2771,7 @@ curl -s http://localhost:8080/actuator/metrics/streamrune.saga.page.effective_pa
     {
       "tag": "saga.type",
       "values": [
-        "org.streamrune.ecommerce.commands.saga.OrderFulfillmentState"
+        "order-fulfillment"
       ]
     }
   ],

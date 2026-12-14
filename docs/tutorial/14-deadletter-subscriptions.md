@@ -148,7 +148,7 @@ The bus stores the command as JSON, written by the mapper you pass to `.objectMa
 
 **Which entries the schedule replays.** A command lands in the queue because its first attempt failed on infrastructure, and the caller saw that failure. The caller may send the request again on its own, and that retry may succeed. A replay of the dead-letter entry afterwards is then a second execution of the same request: for `AdjustInventory`, which changes the stock *by* a quantity, a second, silent change of the stock. The runner cannot tell this case from a command that never ran. It can rely on one thing: the command inbox (Chapter 11, Step 6). A command the caller sent with an idempotency key keeps that key in its entry, and the runner replays it under the same key, so if the caller's own retry already ran, the inbox answers the replay with the recorded result and nothing runs twice. The default policy (`DeadLetterRetryPolicy.DEFAULT`, `UnkeyedReplay.OPERATOR_ONLY`) therefore replays on the schedule only the entries of keyed commands. The bean passes it as `.policy(DeadLetterRetryPolicy.DEFAULT)`, the policy the command bus of Step 2 answers a keyed re-send by. An entry of an unkeyed command waits for an operator, who checks whether its effect is there and then replays it on purpose or discards it (Step 5); an entry nobody decides about is removed by the retention sweeper after `streamrune.dead-letter.retention-max-age` (7 days, the inbox's window). Step 3b gives the demo's stock adjustment and shipment receipt their keys.
 
-You must tell the runner which Java types to use when deserializing each command type. The DLQ entry stores the command's fully-qualified class name (`Class#getName()`) — the **concrete** class, e.g. `InventoryCommand$ReceiveShipment` — and `registerCommand` keys each class by that same name, so the runner resolves a stored entry with one exact lookup. Two commands with the same simple name in different packages never collide. You do not have to list every concrete command: registering a sealed root such as `InventoryCommand.class` also registers every command it permits, recursively. The demo registers the five sealed command roots, the same roots the command bus routes to deciders, so a dead-lettered command of any of the five aggregates resolves.
+The runner turns each entry back into a command of the right class. The entry does not store the class: it stores the command's **name**, the one the command bus gives every command it routes when it is built, and the one the command inbox (Chapter 11) and the audit log (Chapter 10) record too. The bus derives the names from the sealed command roots of its registrations: every concrete command a root permits, recursively, under its simple class name — `ReceiveShipment`, `AdjustInventory`, `PlaceOrder` (Step 3c shows how to choose another). The runner reads the names from the bus it replays on, `.commandBus(commandBus)`, so the bean lists no command: a stored name resolves to the command the bus gives that name, and a command the bus routes is never one the runner cannot read back. An entry under a name no command of the release answers to — one a newer release stored during a rolling deployment, or one of a command class renamed without keeping its stored name — is not replayed and counts no attempt: the runner moves it behind the entries queued after it, counts it in `streamrune.dlq.unknown_command_type` and names it in a `WARN` line, and at its start it logs at `ERROR` every stored name no command answers to.
 
 ```java
 @Bean
@@ -165,11 +165,6 @@ public DeadLetterRetryRunner deadLetterRetryRunner(
           .deadLetterQueue(dlq)
           .commandBus(commandBus)
           .objectMapper(DeadLetterRetryRunner.createObjectMapper(cryptoEngine))
-          .registerCommand(ProductCommand.class)
-          .registerCommand(OrderCommand.class)
-          .registerCommand(CustomerCommand.class)
-          .registerCommand(PaymentCommand.class)
-          .registerCommand(InventoryCommand.class)
           // The policy and the window the command bus answers a keyed re-send by.
           .policy(DeadLetterRetryPolicy.DEFAULT)
           // The window the inbox sweeper prunes with: a keyed entry older than it is refused.
@@ -191,7 +186,7 @@ public DeadLetterRetryRunner deadLetterRetryRunner(
 
 The runner reads the entries with the same kind of mapper the bus wrote them with, so the `@Encrypted` fields decrypt to the original values before the command is replayed. A mapper without the crypto module would read the Base64 ciphertext into the command's `String` fields and replay it as the customer's name and email. If the customer was forgotten while the entry waited, the fields decrypt to `[REDACTED]`; the runner then does not replay the command but counts a failed attempt, so the entry ages out under the retry policy.
 
-The five command interfaces are already imported in `StreamRuneConfig` for the command bus. The expansion reads `Class#getPermittedSubclasses()`, which a GraalVM native image answers only for a sealed type registered for reflection — for any other it reports the type as sealed with no permitted subclasses, and `registerCommand` then refuses to start the application rather than registering the root alone. `EcommerceNativeHints`, below, registers the roots through `StreamRuneRuntimeHints.registerDomainPackages`, and the native smoke test (`scripts/native-image-smoke-test.sh spring`) replays a dead-lettered `InventoryCommand$ReceiveShipment` — a keyed entry, which a plain retry replays — through `POST /api/admin/dead-letters/{id}/retry` to prove it (see Chapter 17, *Deploy to production*). The demo's Quarkus app registers the same five roots with its dead-letter runner and lists them in its `reachability-metadata.json`, because Quarkus' `@RegisterForReflection` does not make the image list permitted subclasses; `scripts/native-image-smoke-test.sh quarkus` runs the same replay (see Chapter 17, *Explore Quarkus and Micronaut variants*). The Micronaut app does the same: its runner registers the five roots, they are listed in its own `reachability-metadata.json` (Micronaut's `@TypeHint` does not register permitted subclasses either), and `scripts/native-image-smoke-test.sh micronaut` runs the replay.
+The bus walks the five sealed roots when it is built. The walk reads `Class#getPermittedSubclasses()`, which a GraalVM native image answers only for a sealed type registered for reflection — for any other it reports the type as sealed with no permitted subclasses, and the bus then refuses to be built rather than naming the root alone. `EcommerceNativeHints`, below, registers the roots through `StreamRuneRuntimeHints.registerDomainPackages`, and the native smoke test (`scripts/native-image-smoke-test.sh spring`) replays a dead-lettered `ReceiveShipment` — a keyed entry, which a plain retry replays — through `POST /api/admin/dead-letters/{id}/retry` to prove it (see Chapter 17, *Deploy to production*). The demo's Quarkus app lists the same five roots in its `reachability-metadata.json`, because Quarkus' `@RegisterForReflection` does not make the image list permitted subclasses; its dead-letter runner reads the names of the framework's command bus, as this one does, and `scripts/native-image-smoke-test.sh quarkus` runs the same replay (see Chapter 17, *Explore Quarkus and Micronaut variants*). The Micronaut app does the same: the five roots are listed in its own `reachability-metadata.json` (Micronaut's `@TypeHint` does not register permitted subclasses either), and `scripts/native-image-smoke-test.sh micronaut` runs the replay.
 
 The Spring app registers its domain types for reflection in one class. Create `spring-app/src/main/java/org/streamrune/ecommerce/spring/config/EcommerceNativeHints.java`:
 
@@ -753,6 +748,45 @@ The Quarkus and Micronaut apps answer the same: JAX-RS and Micronaut pick a mapp
 
 The frontend's Adjust and Receive Shipment dialogs of Admin → Inventory keep the key of a change until it is answered for good, and say that a `QUEUED_FOR_REPLAY` change will be applied (Chapter 16). `IdempotencyKeyIT` in each app checks the rules above.
 
+### Step 3c: The names that stored data carries
+
+A dead-letter entry is read back by a name, and it is not the only stored row that is. Three kinds of name outlive the release that wrote them, and each is chosen once, in one place:
+
+- **Event and snapshot state names** — the `event_type` of every event and the state name of every snapshot. The event type registry gives them (Chapter 2, Chapter 8).
+- **Command names** — the `command_type` of the command inbox (Chapter 11), of `dead_letter_queue` (Step 2) and of `audit_log` (Chapter 10). The command bus gives each command its name once, when it is built, and that one string is what every record of the command carries: the inbox row, the dead-letter entry, the audit row, the `ctx.commandType()` an interceptor reads, the `command.type` tag of the command metrics and the `command/<name>` span (Chapter 15). By default a command's name is its simple class name, `ShipOrder` for `OrderCommand.ShipOrder`, for every concrete command of the five sealed roots the bus routes; the bus logs the names it uses at `INFO` when it is built. Two commands of one simple name in two roots would make the bus refuse to be built, with a message that says which of the two to give a name of its own; the demo's 21 commands have 21 different simple names.
+- **The saga's name** — `order-fulfillment`, what `OrderFulfillmentSaga.sagaType()` declares (Chapter 11, Step 3). The saga's rows in `saga_state`, its entries in `saga_dead_letters`, the idempotency keys of its commands (`saga:order-fulfillment:fulfillment-o-100:<offset>:<index>` for a forward command, `saga:order-fulfillment:fulfillment-o-100:episode:<version>:comp:<index>` for a compensation), its correlation id `streamrune:saga:order-fulfillment:fulfillment-o-100`, its lease `saga:order-fulfillment` and the `sagaOrigin` in the metadata of every event it causes carry it.
+
+**Renaming a class keeps the stored names when you pin them.** Moving a command class to another package changes nothing. Renaming it changes its default name: a `ShipOrder` renamed to `DispatchOrder` would be written as `DispatchOrder`, and the inbox rows and dead-letter entries stored under `ShipOrder` would have no command to answer to them — an entry waits in the queue as `UNKNOWN_COMMAND_TYPE`. Pin the name as stored, the old name and not the old class, and give the names to the command bus:
+
+```java
+VirtualThreadCommandBus.builder()
+    // ...
+    .commandNames(
+        CommandNames.builder()
+            // The class was renamed; the command keeps the name its rows are stored under.
+            .name("ShipOrder", OrderCommand.DispatchOrder.class)
+            .build())
+```
+
+The Spring app builds its command bus itself, so the names go to that builder; in the Quarkus and Micronaut apps the framework builds the bus, and a `CommandNames` bean is what it takes. Renaming or moving `OrderFulfillmentSaga` or `OrderFulfillmentState` changes nothing stored: the saga's name is what `sagaType()` returns, not a class name. Changing a name itself — a command's or the saga's — while rows are stored under it takes more than one release, and the framework's guide page [Event, command and saga names](https://github.com/StreamRune/streamrune/blob/main/docs/guide/advanced/type-names.md) gives the steps: an alias for a command name, a drain and a switch for a saga's.
+
+**A test holds the names.** `StoredNamesTest`, in each of the three apps, compares every name the app writes with `src/test/resources/stored-names.txt`, a file the repository commits, through the test kit's `StoredNamesAssertion`:
+
+```text
+command AdjustInventory
+command CancelOrder
+...
+event CustomerForgotten
+...
+state CustomerState
+...
+saga order-fulfillment
+```
+
+A rename without a pin fails it, and its message gives the line that keeps the stored name. A new command, event or saga fails it as well, until its line is added: a name enters the file when it is first written.
+
+**The framework checks the saga's name at startup too.** The Spring, Quarkus and Micronaut integrations refuse to start an application while the saga store holds sagas that have not ended, or saga dead letters, under a name no saga runner of the application drives — the rows a renamed `sagaType()` would strand — unless another process holds that saga's lease live or `streamrune.saga.other-service-types` lists the name as one another service drives. The `relay.saga-types` block of the health component (Chapter 15) turns `DEGRADED` and names such a saga when the process that drove it stops.
+
 ### Step 4: Configure `ProjectionErrorStrategy.DLQ` per projection (optional production hardening)
 
 > **The real demo's `MultiProjectionRunner` does not use `PostgresProjectionDeadLetterStore`.** All four projections use the default error strategy (`HALT`). The per-projection DLQ wiring below is an optional production hardening step — include it in your project if you want failed event batches stored durably instead of halting the projection.
@@ -807,8 +841,7 @@ import org.streamrune.core.saga.SagaStatus;
 import org.streamrune.core.saga.SagaStore;
 import org.streamrune.core.types.CommandId;
 import org.streamrune.core.types.GlobalOffset;
-import org.streamrune.core.types.SagaType;
-import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
+import org.streamrune.ecommerce.commands.saga.OrderFulfillmentSaga;
 import org.streamrune.ecommerce.queries.access.OwnerOrAdminAccess;
 import org.streamrune.ecommerce.spring.config.PaymentGatewayCircuitBreaker;
 import org.streamrune.ecommerce.spring.config.PaymentGatewaySimulator;
@@ -920,10 +953,13 @@ public class AdminController {
       case STALE_REPLAY_BLOCKED ->
           ResponseEntity.status(HttpStatus.CONFLICT)
               .body(Map.of("outcome", outcome.name(), "message", STALE_REPLAY_MESSAGE));
-      // Nothing ran and the entry is untouched, so the operator tries again later: the bus admits
-      // no more work (ADMISSION_REFUSED), or this replica's code reads the command's aggregate at
-      // an older event schema than one it holds, during a rolling deployment (READER_BEHIND).
-      case ADMISSION_REFUSED, READER_BEHIND ->
+      // Nothing ran and the entry keeps its attempt count, so the operator tries again later: the
+      // bus admits no more work (ADMISSION_REFUSED), this replica's code reads the command's
+      // aggregate at an older event schema than one it holds, during a rolling deployment
+      // (READER_BEHIND), or no command of this replica's release answers to the entry's stored
+      // command name: an entry a newer release stored, or a command class renamed without keeping
+      // its stored name (UNKNOWN_COMMAND_TYPE).
+      case ADMISSION_REFUSED, READER_BEHIND, UNKNOWN_COMMAND_TYPE ->
           ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
               .header("Retry-After", "5")
               .body(Map.of("outcome", outcome.name()));
@@ -1090,7 +1126,7 @@ public class AdminController {
   public List<String> listFaultedSagas(@RequestParam(defaultValue = "50") int limit) {
     requireAdmin();
     return sagaStore
-        .findByStatus(SagaType.fromClass(OrderFulfillmentState.class), SagaStatus.FAULTED, limit)
+        .findByStatus(OrderFulfillmentSaga.SAGA_TYPE, SagaStatus.FAULTED, limit)
         .stream()
         .map(SagaId::value)
         .toList();
@@ -1227,7 +1263,7 @@ public class AdminController {
 
 > The constructor also injects `PaymentGatewayCircuitBreaker` (from Chapter 12), so `/circuit-breaker` reports both the command-bus breaker (`state`) and the payment-gateway breaker (`paymentGateway`). It takes the outbox replayer as an `ObjectProvider<OutboxFailedReplayer>` rather than the replayer itself: the framework auto-configures `OutboxFailedReplayer` only while `streamrune.outbox.enabled` is `true`, so with the outbox switched off the controller still starts and the two outbox operations answer `503`.
 
-`deadLetterQueue.read(limit)` returns entries ordered newest-first. Each `DeadLetterEntry` carries the original command payload as a JSON string, the command type name, error details, the number of original attempts, and the number of DLQ retry attempts so far. The `/retry` endpoint **re-dispatches the command through the bus on demand**: it calls `deadLetterRetryRunner.retry(new CommandId(id), force)`, which loads the entry, deserializes its command, and executes it under a `DLQ_REPLAY` marker plus the entry's original request context (correlation id, user). A guarded command such as `ShipOrder` replays too: the replay has no request for `HeaderUserRoleResolver` to read the role from, so the framework does not repeat the role check, and the command, authorized once before it was dead-lettered, runs under the dead-letter-replay system principal as the recorded user, with a `WARN` naming it (Chapter 9 explains why the resolver declares `requiresRequestContext()`). On success the entry is discarded; on failure its DLQ attempt count is incremented. The endpoint maps the runner's `RetryOutcome`:
+`deadLetterQueue.read(limit)` returns entries ordered newest-first. Each `DeadLetterEntry` carries the original command payload as a JSON string, the command's name (`commandType`, Step 3), error details, the number of original attempts, and the number of DLQ retry attempts so far. The `/retry` endpoint **re-dispatches the command through the bus on demand**: it calls `deadLetterRetryRunner.retry(new CommandId(id), force)`, which loads the entry, reads its command name back as a class, deserializes its command, and executes it under a `DLQ_REPLAY` marker plus the entry's original request context (correlation id, user). A guarded command such as `ShipOrder` replays too: the replay has no request for `HeaderUserRoleResolver` to read the role from, so the framework does not repeat the role check, and the command, authorized once before it was dead-lettered, runs under the dead-letter-replay system principal as the recorded user, with a `WARN` naming it (Chapter 9 explains why the resolver declares `requiresRequestContext()`). On success the entry is discarded; on failure its DLQ attempt count is incremented. The endpoint maps the runner's `RetryOutcome`:
 
 | `RetryOutcome` | Answer | What it means |
 |---|---|---|
@@ -1237,6 +1273,7 @@ public class AdminController {
 | `STALE_REPLAY_BLOCKED` | `409 Conflict` with a message | A keyed entry older than the inbox window. |
 | `ADMISSION_REFUSED` | `503` with `Retry-After: 5` | The command bus admits no more work. Nothing ran; the entry is unchanged. |
 | `READER_BEHIND` | `503` with `Retry-After: 5` | This backend's code reads the command's aggregate at an older event schema than one the aggregate holds — a backend still on the previous release during a rolling deployment of an event-schema change. Nothing was appended, and the entry keeps its attempt count, so the deployment can neither exhaust nor discard it: only the time of its last replay changes, and it is replayed again after its backoff, by the schedule or a later retry, until a backend that reads the event runs it. |
+| `UNKNOWN_COMMAND_TYPE` | `503` with `Retry-After: 5` | No command of this backend's release answers to the entry's stored command name: an entry a newer release stored, during a rolling deployment, or one of a command class renamed without keeping its stored name (Step 3c). Nothing ran, and the entry keeps its attempt count: it is replayed again after its backoff, until a backend whose release answers to the name runs it. `?force=true` changes nothing. |
 | `FAILED` | `500` | The command failed again; the entry's attempt count went up. |
 
 Without `force` the endpoint refuses exactly what the schedule leaves alone, so a plain click is never the second execution the policy of Step 3 prevents. A keyed, fresh entry the endpoint replays at once, as the schedule would on its next poll.
@@ -1333,7 +1370,6 @@ import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.ProjectionName;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.upcasting.EventUpcaster;
@@ -1864,14 +1900,16 @@ public class StreamRuneConfig {
   }
 
   /**
-   * Replays dead-lettered commands. Registers the same five sealed command roots the command bus
-   * routes to deciders, so any command of the five aggregates resolves: a dead-letter entry names
-   * the CONCRETE command class, and {@code registerCommand} expands a sealed root into every
-   * command it permits. In a GraalVM native image that expansion reads {@code
-   * getPermittedSubclasses()}, which works only for a root registered for reflection — {@link
-   * EcommerceNativeHints} registers the roots through {@code
-   * StreamRuneRuntimeHints.registerDomainPackages}. A root the image cannot expand makes {@code
-   * registerCommand} refuse to start the app instead of registering the root alone.
+   * Replays dead-lettered commands. A dead-letter entry stores the command's name, {@code
+   * ShipOrder} or {@code ReserveStock}, and the runner reads it back through the registry of the
+   * {@link #commandBus} it replays on: the names the bus derives from its five sealed command
+   * roots, one per concrete command, the simple class name by default. An entry under a name no
+   * command answers to stays in the queue, counts no attempt and is reported ({@code
+   * streamrune.dlq.unknown_command_type}). In a GraalVM native image the bus reads {@code
+   * getPermittedSubclasses()} of every root when it is built, which works only for a root
+   * registered for reflection — {@link EcommerceNativeHints} registers the roots through {@code
+   * StreamRuneRuntimeHints.registerDomainPackages}; a root the image cannot expand stops the bus
+   * from being built.
    *
    * <p>The runner reads the entries with the same kind of mapper the {@link #commandBus} writes
    * them with, so the {@code @Encrypted} fields decrypt to the original values. A plain mapper
@@ -1910,11 +1948,6 @@ public class StreamRuneConfig {
             .deadLetterQueue(dlq)
             .commandBus(commandBus)
             .objectMapper(DeadLetterRetryRunner.createObjectMapper(cryptoEngine))
-            .registerCommand(ProductCommand.class)
-            .registerCommand(OrderCommand.class)
-            .registerCommand(CustomerCommand.class)
-            .registerCommand(PaymentCommand.class)
-            .registerCommand(InventoryCommand.class)
             // The policy and the window the command bus answers a keyed re-send by.
             .policy(DeadLetterRetryPolicy.DEFAULT)
             // The window the inbox sweeper prunes with: a keyed entry older than it is refused.
@@ -2041,8 +2074,6 @@ public class StreamRuneConfig {
             .decider(orderFulfillmentSaga)
             .sagaStore(sagaStore)
             .commandBus(commandBus)
-            // The saga runner stores its rows under the state class; the sweep selects by it.
-            .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
             .sagaRunner(orderFulfillmentSagaRunner)
             .pollInterval(pollInterval)
             .metrics(metrics.getIfAvailable(() -> StreamRuneMetrics.NOOP))
@@ -2316,7 +2347,7 @@ A resume answers `RESUMED` (the compensation ran to its end: `COMPENSATED`, or `
 
 **`force=true` lifts only the two `STALE_*` refusals.** It never overrides ordering. It is your acknowledgement that a command whose key was already pruned may run a second time, so send it only after you have checked what executed; the framework logs a `WARNING` naming the saga, and counts `streamrune.saga.forced_stale_resume` when a forced compensation passes the runner's own key-age guard. The full outcome tables are in the framework's saga guide (`docs/guide/advanced/saga.md` in the StreamRune repository, sections "Replaying quarantined events" and "Resuming a give-up fault").
 
-`discardSagaDeadLetter` goes through the same `SagaDeadLetterReplayer` bean rather than the store, for two reasons. The removal is scoped to the replayer's saga type (the state class's fully-qualified name), so an id that another saga type happens to share can never lose its quarantine record through this endpoint. And a saga with quarantined entries carries a dead-letter shield (`saga_state.dead_letter_pending`) that makes the live `SagaRunner` hold every later event of that saga in the quarantine instead of applying it out of order; `discard` releases the shield once the saga has no entry left (for an entry whose saga could not be identified, the shield of the saga the replayer resolved it to). Deleting the row with a bare `sagaDeadLetterStore` call would leave that shield set, and the saga's live events would keep being held behind a backlog that is gone.
+`discardSagaDeadLetter` goes through the same `SagaDeadLetterReplayer` bean rather than the store, for two reasons. The removal is scoped to the replayer's saga type (the saga's name, `order-fulfillment`), so an id that another saga type happens to share can never lose its quarantine record through this endpoint. And a saga with quarantined entries carries a dead-letter shield (`saga_state.dead_letter_pending`) that makes the live `SagaRunner` hold every later event of that saga in the quarantine instead of applying it out of order; `discard` releases the shield once the saga has no entry left (for an entry whose saga could not be identified, the shield of the saga the replayer resolved it to). Deleting the row with a bare `sagaDeadLetterStore` call would leave that shield set, and the saga's live events would keep being held behind a backlog that is gone.
 
 The demo's Quarkus and Micronaut apps are wired the same way. Their `orderFulfillmentSagaRunner` is a bean (`StreamRuneProducer`, `StreamRuneFactory`) that `EcommerceSubscriptionLifecycle` subscribes to the event stream, so their integrations start its sweeper, arm its key-age guard and apply `streamrune.saga.parallelism` to it too (Chapter 11, Step 6); their replayer reads the window from `StreamRuneQuarkusProperties.inbox().retentionMaxAge()` and `StreamRuneMicronautProperties.inboxRetentionMaxAge()`; and their `AdminController` exposes the same six saga endpoints. Their `SagaRecoveryAdminIT` also checks that the framework armed the runner's guard with the 7-day window and that the sweeper finishes a compensation left `COMPENSATING`.
 
@@ -2427,7 +2458,9 @@ With the application running and idle, every `last_offset` is at the head, or on
 
 **`DeadLetterQueue`** is the interface for storing failed commands. `PostgresDeadLetterQueue` is the Postgres implementation. It is separate from `ProjectionDeadLetterStore` because commands and projection batches are different units of failure: a command lands in the queue because an infrastructure error failed it (a rejection by the aggregate is never recorded); a projection batch fails because the read-side handler threw. The command bus writes to the queue only when it is built with `.deadLetterQueue(...)`, and it stores the command record as JSON through the mapper given to `.objectMapper(...)`. Use `DeadLetterRetryRunner.createObjectMapper(cryptoEngine)` on both the bus and the runner, so a command's `@Encrypted` fields are stored as ciphertext and are erased with the customer.
 
-**`DeadLetterRetryRunner`** polls the `DeadLetterQueue` on a virtual thread. For each retryable entry it deserializes the command using the `commandTypeRegistry`, re-dispatches it through the `CommandBus`, and discards the entry on success. On failure it increments `dlqAttempts`. Once `dlqAttempts` reaches the policy's `maxRetries`, the entry is either discarded (if `discardAfterMaxRetries` is true) or left in place as a permanent record of a poison message. The default policy (`DeadLetterRetryPolicy.DEFAULT`) retries up to five times with exponential backoff, does **not** auto-discard, and replays on its schedule only entries whose command ran under an idempotency key (`UnkeyedReplay.OPERATOR_ONLY`): a keyed replay is deduplicated by the command inbox against the caller's own retry, an unkeyed one could be a second execution. An unkeyed entry waits for an operator, who replays it (`retry(commandId, true)`) when its effect is missing or discards it (`deadLetterQueue.discard(commandId)`) when it is present, each decision audited before it is acted on; a keyed entry older than the inbox window (`inboxRetentionMaxAge`) is refused as `STALE_REPLAY_BLOCKED` until forced. `streamrune.dlq.awaiting_operator` counts the entries waiting for a person.
+**`DeadLetterRetryRunner`** polls the `DeadLetterQueue` on a virtual thread. For each retryable entry it reads the command's stored name back as a class through the registry of the command bus it replays on (`commandTypes()`), deserializes the command, re-dispatches it through the `CommandBus`, and discards the entry on success. On failure it increments `dlqAttempts`. Once `dlqAttempts` reaches the policy's `maxRetries`, the entry is either discarded (if `discardAfterMaxRetries` is true) or left in place as a permanent record of a poison message. The default policy (`DeadLetterRetryPolicy.DEFAULT`) retries up to five times with exponential backoff, does **not** auto-discard, and replays on its schedule only entries whose command ran under an idempotency key (`UnkeyedReplay.OPERATOR_ONLY`): a keyed replay is deduplicated by the command inbox against the caller's own retry, an unkeyed one could be a second execution. An unkeyed entry waits for an operator, who replays it (`retry(commandId, true)`) when its effect is missing or discards it (`deadLetterQueue.discard(commandId)`) when it is present, each decision audited before it is acted on; a keyed entry older than the inbox window (`inboxRetentionMaxAge`) is refused as `STALE_REPLAY_BLOCKED` until forced. `streamrune.dlq.awaiting_operator` counts the entries waiting for a person.
+
+**Stored names** are chosen once and outlive the release that wrote them: a command's name, which the command bus gives it (the simple class name unless `CommandNames` names it) and the inbox, the dead-letter queue and the audit log store; the saga's name, which `sagaType()` declares; the event and state names of the event type registry. A renamed command class keeps its stored name through `CommandNames.name(...)`, and `StoredNamesTest` fails on a rename that would change one.
 
 **`Idempotency-Key`** on `POST /api/inventory/{productId}/adjust` and `POST /api/inventory/{productId}/receive` turns the two relative writes into keyed commands (`IdempotentDispatch`, `commandBus.execute(command, key)`): a repeat of the request is answered with the recorded result, and a failed one is replayed on the schedule. The key is scoped to the caller with `IdempotencyKey.scopedTo`.
 

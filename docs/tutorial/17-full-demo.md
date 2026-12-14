@@ -400,11 +400,11 @@ A line names a product and a quantity; the price is the catalogue's. `OrderPrici
 
 The `OrderDecider` appends `OrderPlaced`. From there the order-fulfillment saga (Chapter 11) runs all the way to completion, driven by three polling subscriptions, each reacting to the events of the one before:
 
-1. `SagaRunner` reacts to `OrderPlaced`, starts the `OrderFulfillmentSaga`, and dispatches `InitiatePayment` (correlation id `streamrune:saga:fulfillment-ord-1`). `PaymentDecider` appends `PaymentInitiated`, and the command bus stores the saga's origin with it.
+1. `SagaRunner` reacts to `OrderPlaced`, starts the `OrderFulfillmentSaga`, and dispatches `InitiatePayment` (correlation id `streamrune:saga:order-fulfillment:fulfillment-ord-1`). `PaymentDecider` appends `PaymentInitiated`, and the command bus stores the saga's origin with it.
 2. The `PaymentProcessManager` reacts to `PaymentInitiated`, calls `PaymentGatewaySimulator.processPayment(...)` (the failure flag is off, so it succeeds), and dispatches `CapturePayment` as a continuation of that event. `PaymentCaptured` carries the saga's origin and flows back to the saga, which moves to `AWAITING_INVENTORY` and dispatches `ReserveStock`.
 3. `StockReserved` returns the saga to `AWAITING_CONFIRMATION`; it dispatches `ConfirmOrder`; `OrderConfirmed` drives the saga to `COMPLETED`.
 
-The saga's full design (see the Javadoc on `OrderFulfillmentSaga`) is `OrderPlaced → InitiatePayment → PaymentCaptured → ReserveStock → StockReserved → ConfirmOrder → COMPLETED`. The link that makes this work end-to-end is the saga origin: the command bus stores it with every event a saga's command produces, the `PaymentProcessManager` carries it onto its capture command with `StreamRuneContext.continuing(event)`, and `SagaRunner` routes each of those events to the saga its origin names, `fulfillment-ord-1`. Saga dispatch also binds the correlation id `streamrune:saga:fulfillment-ord-1`, and the continuation keeps it, so the audit trail shows the whole fulfillment under one correlation id. Nothing routes by a correlation id, because a client chooses the one of its own requests; a request that sends an id with the `streamrune:` prefix is answered `400`.
+The saga's full design (see the Javadoc on `OrderFulfillmentSaga`) is `OrderPlaced → InitiatePayment → PaymentCaptured → ReserveStock → StockReserved → ConfirmOrder → COMPLETED`. The link that makes this work end-to-end is the saga origin: the command bus stores it with every event a saga's command produces, the `PaymentProcessManager` carries it onto its capture command with `StreamRuneContext.continuing(event)`, and `SagaRunner` routes each of those events to the saga its origin names, `fulfillment-ord-1`. Saga dispatch also binds the correlation id `streamrune:saga:order-fulfillment:fulfillment-ord-1`, and the continuation keeps it, so the audit trail shows the whole fulfillment under one correlation id. Nothing routes by a correlation id, because a client chooses the one of its own requests; a request that sends an id with the `streamrune:` prefix is answered `400`.
 
 Because each leg hops through a separate polling subscription, give it a second or two, then inspect the saga state:
 
@@ -496,7 +496,7 @@ curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" \
   "http://localhost:8080/api/audit/commands?limit=20" | jq '.[] | {commandType, aggregateId, userId, occurredAt, outcome}'
 ```
 
-You should see entries for `RegisterCustomer`, `CreateProduct` (twice, and a third with outcome `FAILURE` if you sent the duplicate request in Step 4), and `PlaceOrder` — plus the commands the saga dispatched while fulfilling `ord-1` in Step 5 (`InitiatePayment`, `CapturePayment`, `ReserveStock`, `ConfirmOrder`), and for `ord-2` the customer's `CancelOrder` and the process manager's `ReleaseStock` and `CancelPayment`, since every command goes through the same audited bus. The audit log stores the `user_id` taken from the `X-User-Id` request header (trusted-gateway mode, Chapter 9), so the customer and product commands from Steps 3 and 4 carry `admin-1` and the order command (Step 5 sent `X-User-Id: cust-walkthrough`) carries `cust-walkthrough`; the saga-dispatched commands and the process manager's `CapturePayment` run under the saga's correlation id (`streamrune:saga:fulfillment-ord-1`) rather than for a user, so their `userId` is empty. The role itself is used by the authorization interceptor but is not persisted in the audit row. Open the Audit page in the frontend to browse the log; a **Show** selector at the top chooses how many rows to load (25 / 50 / 100).
+You should see entries for `RegisterCustomer`, `CreateProduct` (twice, and a third with outcome `FAILURE` if you sent the duplicate request in Step 4), and `PlaceOrder` — plus the commands the saga dispatched while fulfilling `ord-1` in Step 5 (`InitiatePayment`, `CapturePayment`, `ReserveStock`, `ConfirmOrder`), and for `ord-2` the customer's `CancelOrder` and the process manager's `ReleaseStock` and `CancelPayment`, since every command goes through the same audited bus. The audit log stores the `user_id` taken from the `X-User-Id` request header (trusted-gateway mode, Chapter 9), so the customer and product commands from Steps 3 and 4 carry `admin-1` and the order command (Step 5 sent `X-User-Id: cust-walkthrough`) carries `cust-walkthrough`; the saga-dispatched commands and the process manager's `CapturePayment` run under the saga's correlation id (`streamrune:saga:order-fulfillment:fulfillment-ord-1`) rather than for a user, so their `userId` is empty. The role itself is used by the authorization interceptor but is not persisted in the audit row. Open the Audit page in the frontend to browse the log; a **Show** selector at the top chooses how many rows to load (25 / 50 / 100).
 
 ### Step 7: Trip the Payment-Gateway Circuit Breaker
 
@@ -797,9 +797,9 @@ docker compose --profile two-backends logs backend backend-2 | grep "StreamRune:
 
 ```text
 backend-1    | 2026-11-24T22:07:18.881Z  INFO 1 --- [           main] o.s.s.SagaEventPathRetentionConfigurer   : StreamRune: saga forward fence on on 1 SagaRunner bean(s) that name none themselves (streamrune.saga.forward-fence=auto, following streamrune.subscription.single-active-consumer.enabled=true)
-backend-1    | 2026-11-24T22:07:18.936Z  INFO 1 --- [           main] o.s.spring.SagaParallelismStartupCheck   : StreamRune: saga type org.streamrune.ecommerce.commands.saga.OrderFulfillmentState (subscription 'order-fulfillment-saga'): parallelism 4 (streamrune.saga.parallelism); its steps hold up to 4 connections at once
+backend-1    | 2026-11-24T22:07:18.936Z  INFO 1 --- [           main] o.s.spring.SagaParallelismStartupCheck   : StreamRune: saga type order-fulfillment (subscription 'order-fulfillment-saga'): parallelism 4 (streamrune.saga.parallelism); its steps hold up to 4 connections at once
 backend-2-1  | 2026-11-24T22:07:18.807Z  INFO 1 --- [           main] o.s.s.SagaEventPathRetentionConfigurer   : StreamRune: saga forward fence on on 1 SagaRunner bean(s) that name none themselves (streamrune.saga.forward-fence=auto, following streamrune.subscription.single-active-consumer.enabled=true)
-backend-2-1  | 2026-11-24T22:07:18.870Z  INFO 1 --- [           main] o.s.spring.SagaParallelismStartupCheck   : StreamRune: saga type org.streamrune.ecommerce.commands.saga.OrderFulfillmentState (subscription 'order-fulfillment-saga'): parallelism 4 (streamrune.saga.parallelism); its steps hold up to 4 connections at once
+backend-2-1  | 2026-11-24T22:07:18.870Z  INFO 1 --- [           main] o.s.spring.SagaParallelismStartupCheck   : StreamRune: saga type order-fulfillment (subscription 'order-fulfillment-saga'): parallelism 4 (streamrune.saga.parallelism); its steps hold up to 4 connections at once
 ```
 
 Both backends print it, the standby too: the line describes the runner each of them has, and the steps run on the one that leads. Parallelism 4 came from `streamrune.saga.parallelism`, the global property, at its default. The steps hold up to four of the ten connections of the backend's application pool at once; their locks take connections of the locker's own pool.
@@ -1031,7 +1031,6 @@ import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.ProjectionName;
-import org.streamrune.core.types.SagaType;
 import org.streamrune.core.types.StreamId;
 import org.streamrune.core.types.SubscriptionName;
 import org.streamrune.core.upcasting.EventUpcaster;
@@ -1601,14 +1600,16 @@ public class StreamRuneConfig {
   }
 
   /**
-   * Replays dead-lettered commands. Registers the same five sealed command roots the command bus
-   * routes to deciders, so any command of the five aggregates resolves: a dead-letter entry names
-   * the CONCRETE command class, and {@code registerCommand} expands a sealed root into every
-   * command it permits. In a GraalVM native image that expansion reads {@code
-   * getPermittedSubclasses()}, which works only for a root registered for reflection — {@link
-   * EcommerceNativeHints} registers the roots through {@code
-   * StreamRuneRuntimeHints.registerDomainPackages}. A root the image cannot expand makes {@code
-   * registerCommand} refuse to start the app instead of registering the root alone.
+   * Replays dead-lettered commands. A dead-letter entry stores the command's name, {@code
+   * ShipOrder} or {@code ReserveStock}, and the runner reads it back through the registry of the
+   * {@link #commandBus} it replays on: the names the bus derives from its five sealed command
+   * roots, one per concrete command, the simple class name by default. An entry under a name no
+   * command answers to stays in the queue, counts no attempt and is reported ({@code
+   * streamrune.dlq.unknown_command_type}). In a GraalVM native image the bus reads {@code
+   * getPermittedSubclasses()} of every root when it is built, which works only for a root
+   * registered for reflection — {@link EcommerceNativeHints} registers the roots through {@code
+   * StreamRuneRuntimeHints.registerDomainPackages}; a root the image cannot expand stops the bus
+   * from being built.
    *
    * <p>The runner reads the entries with the same kind of mapper the {@link #commandBus} writes
    * them with, so the {@code @Encrypted} fields decrypt to the original values. A plain mapper
@@ -1647,11 +1648,6 @@ public class StreamRuneConfig {
             .deadLetterQueue(dlq)
             .commandBus(commandBus)
             .objectMapper(DeadLetterRetryRunner.createObjectMapper(cryptoEngine))
-            .registerCommand(ProductCommand.class)
-            .registerCommand(OrderCommand.class)
-            .registerCommand(CustomerCommand.class)
-            .registerCommand(PaymentCommand.class)
-            .registerCommand(InventoryCommand.class)
             // The policy and the window the command bus answers a keyed re-send by.
             .policy(DeadLetterRetryPolicy.DEFAULT)
             // The window the inbox sweeper prunes with: a keyed entry older than it is refused.
@@ -1803,8 +1799,6 @@ public class StreamRuneConfig {
             .decider(orderFulfillmentSaga)
             .sagaStore(sagaStore)
             .commandBus(commandBus)
-            // The saga runner stores its rows under the state class; the sweep selects by it.
-            .sagaType(SagaType.fromClass(OrderFulfillmentState.class))
             .sagaRunner(orderFulfillmentSagaRunner)
             .pollInterval(pollInterval)
             .metrics(metrics.getIfAvailable(() -> StreamRuneMetrics.NOOP))
@@ -2089,17 +2083,17 @@ The counts differ from run to run — which backend leads, how long the takeover
 6. **An order both shipped and cancelled.** It is empty because the order aggregate refuses a cancellation of a shipped or delivered order, and a shipment of a cancelled one.
 7. **A confirmed order with a line that was never reserved in the line's quantity, or a shipped order with a line whose reservation was never committed in the line's quantity.** The first half compares the lines of `OrderPlaced` with the `StockReserved` events of the order, product and quantity; the second compares the lines of `OrderShipped` with its `ReservationConfirmed` events. A reservation of 1 for a line of 3 is a row. It is empty because the saga confirms an order only after every line is reserved, and the order shipment process manager (Chapter 11, Step 5c) sends `ConfirmReservation` for every line of `OrderShipped`.
 8. **A confirmed order that is not cancelled and whose payment is not captured, or is refunded or voided.** It is empty because the saga confirms after the capture, and a payment is voided or refunded only by a cancellation of its order.
-9. **A forward command stored after its saga's compensation.** Every command a saga dispatches is recorded in `command_inbox` under its idempotency key, together with its stream (`aggregate_type`, `aggregate_id`), the version its stream has after them (`final_version`) and the number of events it stored (`event_count`); the offsets of those events are read from `event_stream`, the versions in `(final_version - event_count, final_version]` of that stream. A forward command's key is `saga:<sagaId>:<offset>:<index>`, a compensation command's `saga:<sagaId>:episode:<version>:comp:<index>`, and a fulfillment's saga id starts with `fulfillment-` and holds no `:`. The statement joins the two kinds on the saga id, for the fulfillment saga only, and returns a forward command whose last event comes after the first event of a compensation command of the same saga:
+9. **A forward command stored after its saga's compensation.** Every command a saga dispatches is recorded in `command_inbox` under its idempotency key, together with its stream (`aggregate_type`, `aggregate_id`), the version its stream has after them (`final_version`) and the number of events it stored (`event_count`); the offsets of those events are read from `event_stream`, the versions in `(final_version - event_count, final_version]` of that stream. A forward command's key is `saga:<sagaType>:<sagaId>:<offset>:<index>`, a compensation command's `saga:<sagaType>:<sagaId>:episode:<version>:comp:<index>`; the fulfillment saga's name is `order-fulfillment`, and neither a saga name nor a fulfillment's saga id, which starts with `fulfillment-`, holds a `:`, so the saga id is the key's third part. The statement joins the two kinds on the saga id, for the fulfillment saga only, and returns a forward command whose last event comes after the first event of a compensation command of the same saga:
 
 ```sql
 SELECT 'forward command stored after its saga''s compensation' AS violation,
-       substr(split_part(f.idempotency_key, ':', 2), 13) AS order_id,
+       substr(split_part(f.idempotency_key, ':', 3), 13) AS order_id,
        f.idempotency_key || ' after ' || c.idempotency_key AS detail
   FROM command_inbox f
   JOIN command_inbox c
-    ON split_part(c.idempotency_key, ':', 2) = split_part(f.idempotency_key, ':', 2)
- WHERE c.idempotency_key LIKE 'saga:fulfillment-%:episode:%:comp:%'
-   AND f.idempotency_key LIKE 'saga:fulfillment-%'
+    ON split_part(c.idempotency_key, ':', 3) = split_part(f.idempotency_key, ':', 3)
+ WHERE c.idempotency_key LIKE 'saga:order-fulfillment:fulfillment-%:episode:%:comp:%'
+   AND f.idempotency_key LIKE 'saga:order-fulfillment:fulfillment-%'
    AND f.idempotency_key NOT LIKE 'saga:%:episode:%'
    AND (SELECT max(e.global_offset) FROM event_stream e
          WHERE e.aggregate_type = f.aggregate_type AND e.aggregate_id = f.aggregate_id
