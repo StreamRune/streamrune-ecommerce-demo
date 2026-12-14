@@ -699,6 +699,7 @@ class OrderCommandQueryE2EIT {
     assertThat(outboxEntriesOf("OrderCancelled", oid))
         .as("one published cancellation")
         .isEqualTo(1);
+    assertThat(outboxEntriesOf("OrderCancellationReapplied", oid)).isZero();
     assertThat(probe.paymentEvents(oid))
         .containsExactly("PaymentInitiated", "PaymentCaptured", "PaymentRefunded");
     assertThat(probe.stockEventsOf(pid, oid)).containsExactly("StockReserved:1", "StockReleased:1");

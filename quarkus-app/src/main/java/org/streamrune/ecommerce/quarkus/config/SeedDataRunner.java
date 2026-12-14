@@ -159,7 +159,9 @@ public class SeedDataRunner {
     try {
       StreamId stream = StreamId.of(CustomerState.TYPE, AggregateId.of(command.customerId()));
       if (!eventStore.load(stream).events().isEmpty()) {
-        LOG.info("Seed data skipped: customer already registered: {}", command.customerId());
+        LOG.info(
+            "Seed data skipped: the customer's stream exists (registered or forgotten): {}",
+            command.customerId());
         return 0;
       }
     } catch (RuntimeException e) {

@@ -99,7 +99,9 @@ class SeedDataRunnerIT extends AbstractIntegrationTest {
 
     assertThat(applied).isZero();
     assertThat(count(CustomerState.TYPE, id, "CustomerRegistered")).isEqualTo(1L);
-    assertThat(output.getOut()).contains("Seed data skipped: customer already registered: " + id);
+    assertThat(output.getOut())
+        .contains(
+            "Seed data skipped: the customer's stream exists (registered or forgotten): " + id);
     assertThat(output.getOut()).doesNotContain("Seed command RegisterCustomer failed");
   }
 }

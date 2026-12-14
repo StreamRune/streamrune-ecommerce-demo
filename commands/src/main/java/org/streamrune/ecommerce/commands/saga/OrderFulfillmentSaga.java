@@ -50,13 +50,14 @@ import org.streamrune.ecommerce.domain.saga.OrderFulfillmentStatus;
  * the saga's next event resumes the episode.
  *
  * <p><b>Compensation.</b> In every state the compensation is one command, {@code CancelOrder} with
- * {@link #COMPENSATION_REASON} (see {@link #compensate}). The order's {@code OrderCancelled} is
- * what undoes the money and the stock: {@code OrderCancellationProcessManager} releases the order's
- * stock line by line and voids or refunds its payment for every {@code OrderCancelled}, whoever
- * cancelled the order. The release and the refund are not in the compensation, because the
- * framework dispatches every compensation command even after one of them is refused: a cancellation
- * of a shipped order is refused, and a release and a refund dispatched next to it would undo an
- * order that is shipped. Through the cancellation's event, a refused cancellation undoes nothing.
+ * {@link #COMPENSATION_REASON} (see {@link #compensate}). The order's cancellation event is what
+ * undoes the money and the stock: {@code OrderCancellationProcessManager} releases the order's
+ * stock line by line and voids or refunds its payment for every {@code OrderCancelled} and every
+ * {@code OrderCancellationReapplied}, whoever cancelled the order. The release and the refund are
+ * not in the compensation, because the framework dispatches every compensation command even after
+ * one of them is refused: a cancellation of a shipped order is refused, and a release and a refund
+ * dispatched next to it would undo an order that is shipped. Through the cancellation's event, a
+ * refused cancellation undoes nothing.
  *
  * <p><b>An order cancelled already.</b> When the customer cancelled first, the compensation's
  * {@code CancelOrder} finds the order cancelled and records {@code OrderCancellationReapplied}, not
@@ -75,12 +76,13 @@ import org.streamrune.ecommerce.domain.saga.OrderFulfillmentStatus;
  *       saga dispatched, the saga's origin: the saga type, the saga id and a hop count ({@code
  *       EventMetadata.sagaOrigin()}). {@code SagaRunner} hands such an event to the saga its origin
  *       names and asks this class nothing. {@code PaymentInitiated}, {@code StockReserved}, {@code
- *       StockReservationRefused} and the saga's own {@code OrderConfirmed} and {@code
- *       OrderCancelled} arrive this way; so do {@code PaymentCaptured} and {@code PaymentFailed},
- *       which the payment process manager causes by continuing {@code PaymentInitiated}, and the
- *       {@code StockReleased}, {@code PaymentVoided} and {@code PaymentRefunded} the cancellation
- *       process manager causes by continuing the saga's own {@code OrderCancelled} (each one hop
- *       further from the saga, the same origin).
+ *       StockReservationRefused} and the saga's own {@code OrderConfirmed}, {@code OrderCancelled}
+ *       and {@code OrderCancellationReapplied} arrive this way; so do {@code PaymentCaptured} and
+ *       {@code PaymentFailed}, which the payment process manager causes by continuing {@code
+ *       PaymentInitiated}, and the {@code StockReleased}, {@code PaymentVoided} and {@code
+ *       PaymentRefunded} the cancellation process manager causes by continuing the saga's own
+ *       {@code OrderCancelled} or {@code OrderCancellationReapplied} (each one hop further from the
+ *       saga, the same origin).
  *   <li><b>An event somebody else caused.</b> A request of the order's customer or an {@code ADMIN}
  *       cancels an order too. Its event carries no origin, so the runner asks {@link
  *       #correlateByEventData}, which answers from the order id in the event.

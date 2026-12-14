@@ -883,6 +883,7 @@ class OrderControllerIT extends AbstractIntegrationTest {
     assertThat(outboxEntriesOf("OrderCancelled", oid))
         .as("one published cancellation")
         .isEqualTo(1);
+    assertThat(outboxEntriesOf("OrderCancellationReapplied", oid)).isZero();
     assertThat(probe.paymentEvents(oid))
         .containsExactly("PaymentInitiated", "PaymentCaptured", "PaymentRefunded");
     assertThat(probe.stockEventsOf(pid, oid)).containsExactly("StockReserved:1", "StockReleased:1");
@@ -1010,6 +1011,12 @@ class OrderControllerIT extends AbstractIntegrationTest {
         .containsExactly(
             "OrderCancelled:changed my mind",
             "OrderCancellationReapplied:" + OrderFulfillmentSaga.COMPENSATION_REASON);
+    assertThat(outboxEntriesOf("OrderCancelled", oid))
+        .as("the customer's cancellation is published once")
+        .isEqualTo(1);
+    assertThat(outboxEntriesOf("OrderCancellationReapplied", oid))
+        .as("the saga's cancellation of the cancelled order is not published")
+        .isZero();
     assertThat(probe.inventory(second).available()).isEqualTo(5);
     assertThat(probe.inventory(first).available()).isEqualTo(5);
   }
