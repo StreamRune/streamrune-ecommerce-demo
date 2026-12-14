@@ -873,6 +873,15 @@ public class AdminController {
           + " deduplicated."
           + REMEDY;
 
+  /**
+   * Why an entry is {@code NOT_ROUTED}: the command bus of this backend names the command and no
+   * decider of it handles the command, so a retry here cannot run it.
+   */
+  private static final String NOT_ROUTED_MESSAGE =
+      "No decider of this backend's command bus handles the entry's command: another command bus"
+          + " of the application dead-lettered it, and the dead-letter runner on that bus replays"
+          + " it. A retry here does not run it, with or without ?force=true.";
+
   private final CircuitBreakerCommandInterceptor circuitBreaker;
   private final PaymentGatewayCircuitBreaker paymentGatewayCircuitBreaker;
   private final PaymentGatewaySimulator paymentGateway;
@@ -944,6 +953,15 @@ public class AdminController {
       auditOperatorDecision("DLQ_FORCED_REPLAY", entry.get());
     }
     var outcome = deadLetterRetryRunner.retry(commandId, force);
+    return retryAnswer(outcome);
+  }
+
+  /**
+   * The answer to a retry: its outcome, with the reason when the operator has to decide or cannot
+   * replay the entry here.
+   */
+  static ResponseEntity<Map<String, String>> retryAnswer(
+      DeadLetterRetryRunner.RetryOutcome outcome) {
     return switch (outcome) {
       case REPLAYED -> ResponseEntity.ok(Map.of("outcome", outcome.name()));
       case NOT_FOUND -> ResponseEntity.notFound().build();
@@ -963,6 +981,13 @@ public class AdminController {
           ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
               .header("Retry-After", "5")
               .body(Map.of("outcome", outcome.name()));
+      // The command bus names the command and routes it to no decider: another bus of the
+      // application dead-lettered it, and a retry here never runs it, so the answer is not a 503
+      // to retry later, and not a 409, which asks the operator for a forced replay that cannot
+      // help either (NOT_ROUTED). Nothing ran and the entry keeps its attempt count.
+      case NOT_ROUTED ->
+          ResponseEntity.status(422)
+              .body(Map.of("outcome", outcome.name(), "message", NOT_ROUTED_MESSAGE));
       case FAILED ->
           ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
               .body(Map.of("outcome", outcome.name()));
@@ -1274,6 +1299,7 @@ public class AdminController {
 | `ADMISSION_REFUSED` | `503` with `Retry-After: 5` | The command bus admits no more work. Nothing ran; the entry is unchanged. |
 | `READER_BEHIND` | `503` with `Retry-After: 5` | This backend's code reads the command's aggregate at an older event schema than one the aggregate holds — a backend still on the previous release during a rolling deployment of an event-schema change. Nothing was appended, and the entry keeps its attempt count, so the deployment can neither exhaust nor discard it: only the time of its last replay changes, and it is replayed again after its backoff, by the schedule or a later retry, until a backend that reads the event runs it. |
 | `UNKNOWN_COMMAND_TYPE` | `503` with `Retry-After: 5` | No command of this backend's release answers to the entry's stored command name: an entry a newer release stored, during a rolling deployment, or one of a command class renamed without keeping its stored name (Step 3c). Nothing ran, and the entry keeps its attempt count: it is replayed again after its backoff, until a backend whose release answers to the name runs it. `?force=true` changes nothing. |
+| `NOT_ROUTED` | `422` with a message | The command bus names the entry's command and routes it to no decider: another command bus of the application, over the same dead-letter queue, dead-lettered it, and the dead-letter runner on that bus replays it. Nothing ran, and the entry keeps its attempt count. A retry here never runs it, so the answer is neither a `503` to try again later nor a `409` that asks for `?force=true`. The demo has one command bus per application, so its runner never answers this. |
 | `FAILED` | `500` | The command failed again; the entry's attempt count went up. |
 
 Without `force` the endpoint refuses exactly what the schedule leaves alone, so a plain click is never the second execution the policy of Step 3 prevents. A keyed, fresh entry the endpoint replays at once, as the schedule would on its next poll.
