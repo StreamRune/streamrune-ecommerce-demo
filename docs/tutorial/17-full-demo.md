@@ -468,9 +468,11 @@ curl -s -X POST http://localhost:8080/api/orders \
 
 # Wait until the order reads CONFIRMED: the saga confirms it within a second or two, and the
 # order read model, which the access rule reads too, follows within its polling interval of
-# five seconds, so this usually takes about ten seconds
-until curl -s -H "X-User-Id: cust-walkthrough" -H "X-User-Role: CUSTOMER" \
-    http://localhost:8080/api/orders/ord-2 | jq -e '.status == "CONFIRMED"' > /dev/null 2>&1; do
+# five seconds, so this usually takes about ten seconds. The loop gives up after a minute: an
+# order that never reads CONFIRMED was cancelled (no stock left, say); GET it to see the reason
+for i in $(seq 30); do
+  curl -s -H "X-User-Id: cust-walkthrough" -H "X-User-Role: CUSTOMER" \
+    http://localhost:8080/api/orders/ord-2 | jq -e '.status == "CONFIRMED"' > /dev/null 2>&1 && break
   sleep 2
 done
 

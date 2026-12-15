@@ -200,13 +200,15 @@ The tutorial builds the application by hand: every class of `domain`, `commands`
 |------|---------|------------|
 | `notifications-service/` | 13 | A separate Quarkus service on StreamRune's SQLite backend that consumes the integration events; the chapter explains its wiring with excerpts |
 | `frontend/` | 16 | The Next.js user interface; the chapter is a guided tour of it |
-| `scripts/two-backends-invariant.sh`, `scripts/money-and-stock-invariants.sql` | 17 | The script that runs two backends against one database and the SQL checks it ends with |
+| `scripts/two-backends-invariant.sh`, `scripts/wait-for-http.sh`, `scripts/money-and-stock-invariants.sql` | 17 | The script that runs two backends against one database, the wait helper it calls and the SQL checks it ends with |
 
-Clone the repository once, beside your project (and beside `streamrune/` if you chose Path A); each of those chapters copies from this clone with one command:
+Clone the repository once, beside your project (and beside `streamrune/` if you chose Path A); each of those chapters copies from this clone with a `cp` command:
 
 ```bash
 git clone https://github.com/StreamRune/streamrune-ecommerce-demo.git ../streamrune-ecommerce-demo
 ```
+
+The parts you copy and the tutorial's listings belong together: the clone's `docs/tutorial/` is the tutorial that matches them. If the text you are reading is an older or newer copy, check out the commit or release it came with in the clone (`git -C ../streamrune-ecommerce-demo checkout <tag or commit>`), or read the tutorial from the clone itself.
 
 The repository also holds tests that the chapters name but do not list, most of them integration tests of the three apps. A chapter that names one says where it lives; read it there, or skip it: the steps of every chapter work without them.
 

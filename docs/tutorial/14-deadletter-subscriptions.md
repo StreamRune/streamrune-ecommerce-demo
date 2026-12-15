@@ -401,12 +401,14 @@ A key that is blank, that is longer than 512 characters together with the caller
 ```bash
 # One key for one intended change, this restock of five: mint it once, and send the request again
 # with the same key after a lost answer or a 5xx, until a 2xx or a 4xx answers it.
+curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/inventory/p-1
 KEY=$(uuidgen)
 for i in 1 2; do
   curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8080/api/inventory/p-1/adjust \
     -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" -H "Idempotency-Key: $KEY" \
     -H "Content-Type: application/json" -d '{"quantityChange": 5, "reason": "restock"}'
 done
+sleep 6
 curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/inventory/p-1
 ```
 
@@ -781,7 +783,9 @@ StoredNamesAssertion.of(Path.of("src/test/resources/stored-names.txt"))
     .events(eventTypeRegistry)
     .sagas(List.of(new OrderFulfillmentSaga()))
     .assertMatches();
-``` The command names are read from the command bus the application builds, with whatever names it is given: `StoredNamesTest` builds the Spring app's bus through `StreamRuneConfig.commandBus(...)`, and `StoredCommandNamesIT` takes the bus the framework builds in the running Quarkus or Micronaut app, a `CommandNames` bean included. The event, state and saga names come from the event type registry and the saga (`StoredNamesTest`). The notifications service pins its own names the same way (`StoredNamesIT`). The file holds one name per line with its kind in front, `command`, `event`, `state` or `saga`; lines starting with `#` are comments. An excerpt (the demo's file has 56 lines):
+```
+
+The command names are read from the command bus the application builds, with whatever names it is given: `StoredNamesTest` builds the Spring app's bus through `StreamRuneConfig.commandBus(...)`, and `StoredCommandNamesIT` takes the bus the framework builds in the running Quarkus or Micronaut app, a `CommandNames` bean included. The event, state and saga names come from the event type registry and the saga (`StoredNamesTest`). The notifications service pins its own names the same way (`StoredNamesIT`). The file holds one name per line with its kind in front, `command`, `event`, `state` or `saga`; lines starting with `#` are comments. An excerpt (the demo's file has 56 lines):
 
 ```text
 command AdjustInventory

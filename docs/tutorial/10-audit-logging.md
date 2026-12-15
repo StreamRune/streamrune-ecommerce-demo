@@ -602,8 +602,12 @@ curl -v -X POST http://localhost:8080/api/orders/order-audit-1/ship \
   -H 'X-User-Role: CUSTOMER'
 
 # Wait for the order read model: the access rule of Chapter 9 refuses the order's own
-# customer until the order's row exists, about five seconds after the order was placed
-sleep 6
+# customer until the order's row exists, up to about six seconds after the order was placed
+for i in $(seq 30); do
+  curl -sf -o /dev/null http://localhost:8080/api/orders/order-audit-1 \
+    -H 'X-User-Id: customer-1' -H 'X-User-Role: CUSTOMER' && break
+  sleep 1
+done
 
 # Cancel it
 curl -X POST http://localhost:8080/api/orders/order-audit-1/cancel \
@@ -654,9 +658,9 @@ You should see the three entries of these calls first, newest first, and below t
 ]
 ```
 
-The order of the keys inside an entry is not significant; your answer may print them in another order. Without the `sleep`, the cancel is refused by the access rule in the controller (`403 Only an ADMIN or the customer themself may do this`) before it reaches the bus, and no `CancelOrder` row is written: send it again once the order reads back.
+The order of the keys inside an entry is not significant; your answer may print them in another order. Without the wait, the cancel is refused by the access rule in the controller (`403 Only an ADMIN or the customer themself may do this`) before it reaches the bus, and no `CancelOrder` row is written: send it again once the order reads back.
 
-The older `GDPR_FORGET` rows come in groups: a forget writes one row for the key deletion (its `commandId` starts with `gdpr-`, its `aggregateId` is the subject's hash, not the customer id) and one `purged read model '<name>'` row for each purger it runs, all with the same instant.
+The older `GDPR_FORGET` rows come in groups: a forget writes one row for the key deletion (its `commandId` starts with `gdpr-`, its `aggregateId` is the subject's hash, not the customer id) and one row for each purger it runs, all within the same moment. Which row is which shows in `error_message`, which this endpoint leaves out: the purger rows read `purged read model '<name>'` in the table query below.
 
 Each entry records the command type, the aggregate it targeted, the caller's identity, and the number of events produced. A `PlaceOrder` that creates one `OrderPlaced` event shows `eventCount: 1`. The row of a failed command also holds the exception message in `error_message`, which this endpoint leaves out. Read it from the table:
 

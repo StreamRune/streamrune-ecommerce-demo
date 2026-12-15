@@ -1383,7 +1383,7 @@ curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/ap
 # "CONFIRMED"
 ```
 
-In our runs the probe came about 30 seconds after the outage was switched off; the minute and a half is the bound.
+Typically the probe comes about 30 seconds after the outage is switched off; the minute and a half is the bound.
 
 **How long a longer outage takes to recover.** While the gateway answers nothing, the payment process manager's subscription goes no further than the first `PaymentInitiated` without an answer: every event behind it waits, the payments of the other orders and every refund, so no payment is captured or refunded until the gateway answers again, and the sagas of the orders placed meanwhile wait in `AWAITING_PAYMENT`. Each delivery without an answer doubles the subscription's wait before the next one, up to a minute (each wait is drawn between half of it and all of it), so once the outage has lasted a few minutes the subscription tries again only about once a minute. The breaker's 30-second cooldown has long run out by the time the gateway is back, so the next delivery is the probe: the payments resume within a minute of the end of the outage, the wait the subscription has left, and the backlog then drains in the order of the events — every payment captured, every waiting saga carried on, every refund made. Nothing is lost or decided twice; the cost is that minute, and the sagas the outage held. Keep the saga's deadline (`app.saga.fulfillment-timeout`, fifteen minutes) above the longest gateway outage the shop should ride out, plus that minute: an outage that outlasts it cancels the orders that waited, as above.
 
@@ -1405,13 +1405,13 @@ CREATE TRIGGER tutorial_refuse_price BEFORE INSERT ON event_stream
 SQL
 ```
 
-Change the price four times and print each status. The first three changes fail in the event store (`500`), the breaker counts them and opens (three failures in a row), and the fourth is refused before anything runs. A command that succeeds in between — a saga's, if an order is still in flight — starts the count again, and you see one more `500` first:
+Change the price four times and print each status. The requests send the price `p-1` already has, 21.99 (Chapter 9), so the one that succeeds at the end leaves it as it was, the price Chapter 15 expects. The first three changes fail in the event store (`500`), the breaker counts them and opens (three failures in a row), and the fourth is refused before anything runs. A command that succeeds in between — a saga's, if an order is still in flight — starts the count again, and you see one more `500` first:
 
 ```bash
 for i in 1 2 3 4; do
   curl -s -o /dev/null -w '%{http_code}\n' -X PUT http://localhost:8080/api/products/p-1/price \
     -H 'Content-Type: application/json' -H 'X-User-Id: admin-1' -H 'X-User-Role: ADMIN' \
-    -d '{"price": 30.00}'
+    -d '{"price": 21.99}'
 done
 # 500
 # 500
@@ -1420,7 +1420,7 @@ done
 
 curl -i -X PUT http://localhost:8080/api/products/p-1/price \
   -H 'Content-Type: application/json' -H 'X-User-Id: admin-1' -H 'X-User-Role: ADMIN' \
-  -d '{"price": 30.00}'
+  -d '{"price": 21.99}'
 # HTTP/1.1 503
 # Retry-After: 5
 # ...
@@ -1435,7 +1435,7 @@ docker compose exec -T postgres psql -U postgres -d streamrune_ecommerce \
 sleep 30
 curl -s -o /dev/null -w '%{http_code}\n' -X PUT http://localhost:8080/api/products/p-1/price \
   -H 'Content-Type: application/json' -H 'X-User-Id: admin-1' -H 'X-User-Role: ADMIN' \
-  -d '{"price": 30.00}'
+  -d '{"price": 21.99}'
 # 200
 ```
 

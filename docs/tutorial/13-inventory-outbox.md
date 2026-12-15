@@ -2152,7 +2152,7 @@ The `notifications-service` is a separate, headless application: Quarkus, with S
 
 **Why SQLite here.** The service runs as one instance and keeps only its own data: the events it received and the list it shows. Everything StreamRune stores for it — the event log, the read model and their checkpoints, and the audit of every command it runs (`audit_log`, one row per delivery, a redelivered one included) — lives in one SQLite file next to the service, with no database server to run. The e-shop is the opposite case, and it runs on PostgreSQL: it runs as more than one instance (Chapter 17), it must stay up when one of them fails, and its writes must not queue behind one write lock. A notifications service that needed any of that — a second instance (StreamRune refuses a second process on a SQLite file), other processes that read its data, or a lot more of it — would move to PostgreSQL; its code would not change, only `streamrune.backend` and the `DataSource`.
 
-This tutorial builds the e-shop on Spring Boot; the notifications service is its one Quarkus module, and you copy it rather than type it: its main code is some 700 lines, most of them the RabbitMQ consumer. From your project's root, with the clone of the demo's repository that Chapter 1 made beside it:
+This tutorial builds the e-shop on Spring Boot; the notifications service is its one Quarkus module, and you copy it rather than type it: its main code is some 740 lines, about half of them the RabbitMQ consumer. From your project's root, with the clone of the demo's repository that Chapter 1 made beside it:
 
 ```bash
 cp -R ../streamrune-ecommerce-demo/notifications-service .
