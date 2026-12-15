@@ -102,93 +102,19 @@ Commands enter the write side via the `CommandBus`. Interceptors run cross-cutti
 
 ## Prerequisites: Getting the StreamRune Artifacts
 
-The tutorial builds against StreamRune `1.0.0-alpha-SNAPSHOT`, an unreleased preview. It is published only to the Maven Central snapshot repository (`https://central.sonatype.com/repository/maven-snapshots/`), not to Maven Central itself, so a plain `mavenCentral()` repository cannot find it. Three paths are supported — pick one and stick with it throughout the tutorial.
+The tutorial builds against StreamRune `1.0.0`, published to Maven Central under the group `org.streamrune`. The `mavenCentral()` repository of the root build file (Step 2) finds every StreamRune module, and the catalog entry `streamrune = "1.0.0"` (Step 0) gives every dependency declaration its version. There is nothing to clone or publish.
 
-### Path A — Composite build (recommended)
+### Optional — Building against the framework source
 
-Clone the framework repository as a sibling of your project directory:
+To try the tutorial against a change of your own to StreamRune, build against a framework checkout instead of the release. The demo's `settings.gradle.kts` (Step 1) has a composite build for this, off unless you pass `-PstreamruneLocal`:
 
 ```bash
 # parent directory contains both streamrune/ and your project/
 git clone https://github.com/StreamRune/streamrune.git ../streamrune
+./gradlew build -PstreamruneLocal
 ```
 
-If you already have a StreamRune checkout elsewhere, point the composite build at it instead (the path is configured in the next step) — you do not have to clone it again.
-
-Open `settings.gradle.kts` and add the composite build block **before** the `include(...)` call (exact copy from the real demo):
-
-```kotlin
-// Composite build: resolve StreamRune from local source when available.
-// Falls back to the published StreamRune artifacts when the directory doesn't exist
-// (e.g., inside a Docker build or CI without the framework checkout). The default clone
-// directory of github.com/StreamRune/streamrune is lowercase, so the name matters on
-// case-sensitive file systems.
-val frameworkDir = file("../streamrune")
-if (frameworkDir.isDirectory) {
-    includeBuild(frameworkDir) {
-        dependencySubstitution {
-            substitute(module("org.streamrune:streamrune-core")).using(project(":streamrune-core"))
-            substitute(module("org.streamrune:streamrune-runtime")).using(project(":streamrune-runtime"))
-            substitute(module("org.streamrune:streamrune-test")).using(project(":streamrune-test"))
-            substitute(module("org.streamrune:streamrune-crypto-api")).using(project(":streamrune-crypto:streamrune-crypto-api"))
-            substitute(module("org.streamrune:streamrune-postgres-crypto")).using(project(":streamrune-crypto:streamrune-postgres-crypto"))
-            substitute(module("org.streamrune:streamrune-postgres")).using(project(":streamrune-postgres"))
-            substitute(module("org.streamrune:streamrune-sqlite")).using(project(":streamrune-sqlite"))
-            substitute(module("org.streamrune:streamrune-spring")).using(project(":streamrune-integration:streamrune-spring"))
-            substitute(module("org.streamrune:streamrune-quarkus")).using(project(":streamrune-integration:streamrune-quarkus"))
-            substitute(module("org.streamrune:streamrune-micronaut")).using(project(":streamrune-integration:streamrune-micronaut"))
-            substitute(module("org.streamrune:streamrune-rabbitmq-outbox")).using(project(":streamrune-outbox:streamrune-rabbitmq-outbox"))
-        }
-    }
-}
-```
-
-With this block in place, Gradle resolves all `org.streamrune:*` coordinates directly from the framework source tree. No version number in the dependency declaration is required — the substitution rule handles it. The real file follows this block with a second one that prints which framework a build compiles against; Step 1 below shows the whole file.
-
-### Path B — Publish to Maven Local
-
-From the framework checkout, publish the artifacts:
-
-```bash
-cd ../streamrune
-./gradlew publishToMavenLocal
-cd -
-```
-
-Make `mavenLocal()` available in the `repositories` block of the root `build.gradle.kts`. The demo enables it only on request (`-PuseMavenLocal=true`), so that a stale `~/.m2` copy of the framework never shadows the published artifacts by accident:
-
-```kotlin
-repositories {
-    if (providers.gradleProperty("useMavenLocal").isPresent) {
-        mavenLocal()
-    }
-    mavenCentral()
-}
-```
-
-Then pass the property to every Gradle invocation, e.g. `./gradlew build -PuseMavenLocal=true`.
-
-Use version `1.0.0-alpha-SNAPSHOT` in every StreamRune dependency declaration throughout this tutorial.
-
-> **Path B — stale jar risk:** `mavenLocal()` resolves whatever was last published to `~/.m2/repository`. If you have not run `./gradlew publishToMavenLocal` recently, or if the framework has gained new types (e.g. `SubjectForgottenException`) since your last publication, the local cache will be stale and compilation will fail with `cannot find symbol` errors. Re-run `./gradlew publishToMavenLocal` from the framework checkout whenever you pull new framework commits.
-
-### Path C — The published preview build
-
-Add the snapshot repository to the `repositories` block of the root `build.gradle.kts`, restricted to StreamRune snapshots (the root build file in Step 1 below already contains it):
-
-```kotlin
-repositories {
-    mavenCentral()
-    maven("https://central.sonatype.com/repository/maven-snapshots/") {
-        mavenContent { snapshotsOnly() }
-        content { includeGroup("org.streamrune") }
-    }
-}
-```
-
-Nothing else is needed: Gradle downloads the latest `1.0.0-alpha-SNAPSHOT` build. Path C is also what the demo itself falls back to when no `../streamrune` checkout exists (a Docker build, for example).
-
-> **All dependency examples in this tutorial use Path A (composite build).** If you chose Path B or Path C, keep the same coordinates — the version is implied by the catalog entry `libs.versions.streamrune = "1.0.0-alpha-SNAPSHOT"`.
+With the property, Gradle resolves every `org.streamrune:*` coordinate from the framework source tree; `-PstreamruneLocal=<path>` points it at a checkout somewhere else. The other way is `mavenLocal()`: run `./gradlew publishToMavenLocal` in the framework checkout and pass `-PuseMavenLocal=true` to the project's build, which the root build file of Step 2 turns into a `mavenLocal()` repository ahead of Maven Central. `mavenLocal()` resolves whatever was last published to `~/.m2/repository`, so publish again whenever you pull new framework commits; a stale copy fails with `cannot find symbol` errors. The catalog version has to match the version the checkout publishes.
 
 ---
 
@@ -202,7 +128,7 @@ The tutorial builds the application by hand: every class of `domain`, `commands`
 | `frontend/` | 16 | The Next.js user interface; the chapter is a guided tour of it |
 | `scripts/two-backends-invariant.sh`, `scripts/wait-for-http.sh`, `scripts/money-and-stock-invariants.sql` | 17 | The script that runs two backends against one database, the wait helper it calls and the SQL checks it ends with |
 
-Clone the repository once, beside your project (and beside `streamrune/` if you chose Path A); each of those chapters copies from this clone with a `cp` command:
+Clone the repository once, beside your project; each of those chapters copies from this clone with a `cp` command:
 
 ```bash
 git clone https://github.com/StreamRune/streamrune-ecommerce-demo.git ../streamrune-ecommerce-demo
@@ -223,7 +149,7 @@ You need:
 - **JDK 25.** Gradle provisions the toolchain for the build, but `gradle init` and the wrapper need a JDK to start.
 - **Gradle 9**, installed on your machine, for the one-off `gradle init` below; every later command runs the project's own wrapper, `./gradlew` (Gradle 9.9.3 in the demo).
 - **Docker** with Docker Compose, for PostgreSQL from Step 5 on and, from Chapter 13, RabbitMQ and the whole stack.
-- **git**, for the framework checkout of Path A and for the parts you take from the demo's repository (see *What you write and what you copy* above).
+- **git**, for the parts you take from the demo's repository (see *What you write and what you copy* above).
 
 Create an empty root directory for the project and initialise Gradle in it. `gradle init` refuses a directory that already holds files, so run `git init` afterwards, not before; `--use-defaults` answers its questions (project name, build options) with the defaults:
 
@@ -240,10 +166,9 @@ Create `gradle/libs.versions.toml` with the demo's complete catalog. It holds ev
 
 ```toml
 [versions]
-# Unreleased preview, published to https://central.sonatype.com/repository/maven-snapshots/
-# (declared in the root build.gradle.kts). A ../streamrune checkout replaces it via the composite
-# build in settings.gradle.kts.
-streamrune = "1.0.0-alpha-SNAPSHOT"
+# Published to Maven Central. -PstreamruneLocal replaces it with a framework checkout via the
+# composite build in settings.gradle.kts.
+streamrune = "1.0.0"
 # Frameworks
 spring-boot = "4.2.0"
 spring-dependency-management = "1.1.7"
@@ -372,24 +297,40 @@ quarkus = { id = "io.quarkus", version.ref = "quarkus" }
 micronaut-application = { id = "io.micronaut.application", version.ref = "micronaut-application" }
 ```
 
-> The `streamrune` version is the framework preview the tutorial builds against (Path A replaces it with your checkout). Later chapters add no catalog entries: when a chapter's build file names `libs.rabbitmq.client` or `libs.plugins.quarkus`, the alias is already here.
+> The `streamrune` version is the framework release the tutorial builds against (`-PstreamruneLocal` replaces it with your checkout). Later chapters add no catalog entries: when a chapter's build file names `libs.rabbitmq.client` or `libs.plugins.quarkus`, the alias is already here.
 
 ### Step 1 — Create the Gradle project structure
 
-Paths B and C use this same file: when `../streamrune` does not exist, the composite build block does nothing and the build uses the published artifacts.
-
-Open `settings.gradle.kts` and replace its contents with the composite build version (Path A):
+Open `settings.gradle.kts` and replace its contents with the demo's. Without `-PstreamruneLocal` the composite build block does nothing and the build uses the released artifacts:
 
 ```kotlin
 rootProject.name = "streamrune-ecommerce-demo"
 
-// Composite build: resolve StreamRune from local source when available.
-// Falls back to the published StreamRune artifacts when the directory doesn't exist
-// (e.g., inside a Docker build or CI without the framework checkout). The default clone
-// directory of github.com/StreamRune/streamrune is lowercase, so the name matters on
-// case-sensitive file systems.
-val frameworkDir = file("../streamrune")
-if (frameworkDir.isDirectory) {
+// The demo builds against the StreamRune release that gradle/libs.versions.toml names, from Maven
+// Central. -PstreamruneLocal includes a framework checkout as a composite build instead, for work
+// that changes the framework and the demo together: Gradle then compiles every org.streamrune module
+// from that source. Without a value the checkout is ../streamrune (the default clone directory of
+// github.com/StreamRune/streamrune is lowercase, so the name matters on case-sensitive file
+// systems); -PstreamruneLocal=<path> names another one. Put streamruneLocal=true in
+// ~/.gradle/gradle.properties to make it the default of every build on your machine.
+// Every build says which framework it compiles against. The notice is printed while this script
+// runs: with the configuration cache on, a build that reuses a cache entry runs no settings script
+// and prints nothing; the property and the checkout directory are inputs of the cache entry.
+val frameworkVersion: String? =
+    file("gradle/libs.versions.toml").takeIf { it.isFile }?.readLines()
+        ?.firstNotNullOfOrNull { Regex("""^streamrune\s*=\s*"([^"]+)"""").find(it)?.groupValues?.get(1) }
+val frameworkDir: File? =
+    providers.gradleProperty("streamruneLocal").orNull
+        ?.takeIf { it != "false" }
+        ?.let { file(if (it.isEmpty() || it == "true") "../streamrune" else it) }
+if (frameworkDir == null) {
+    logger.lifecycle("StreamRune framework: Maven Central ${frameworkVersion ?: "(version unknown)"}")
+} else {
+    if (!frameworkDir.resolve("settings.gradle.kts").isFile) {
+        throw GradleException(
+            "-PstreamruneLocal needs a framework checkout in $frameworkDir: " +
+                "git clone https://github.com/StreamRune/streamrune.git $frameworkDir")
+    }
     includeBuild(frameworkDir) {
         dependencySubstitution {
             substitute(module("org.streamrune:streamrune-core")).using(project(":streamrune-core"))
@@ -405,18 +346,6 @@ if (frameworkDir.isDirectory) {
             substitute(module("org.streamrune:streamrune-rabbitmq-outbox")).using(project(":streamrune-outbox:streamrune-rabbitmq-outbox"))
         }
     }
-}
-
-// Every build says which framework it compiles against: the sibling checkout and its revision, or
-// the published artifacts (a warning). -PrequireFrameworkSibling turns the second case into a
-// failure, for a run that must test the local framework source rather than a published build.
-// The notice is printed while this script runs. With the configuration cache on, a build that
-// reuses a cache entry runs no settings script and prints nothing; the guard still holds, because
-// the sibling directory and the property are inputs of the cache entry.
-val frameworkVersion: String? =
-    file("gradle/libs.versions.toml").takeIf { it.isFile }?.readLines()
-        ?.firstNotNullOfOrNull { Regex("""^streamrune\s*=\s*"([^"]+)"""").find(it)?.groupValues?.get(1) }
-if (frameworkDir.isDirectory) {
     val revision =
         runCatching {
             providers.exec {
@@ -425,21 +354,7 @@ if (frameworkDir.isDirectory) {
             }.standardOutput.asText.get().trim()
         }.getOrNull()
     logger.lifecycle(
-        "StreamRune framework: composite ../streamrune @ ${revision?.ifEmpty { null } ?: "unknown revision"}")
-} else {
-    val published =
-        when {
-            frameworkVersion == null -> "the published artifacts"
-            frameworkVersion.endsWith("-SNAPSHOT") -> "Central snapshot $frameworkVersion"
-            else -> "Maven Central $frameworkVersion"
-        }
-    val message = "StreamRune framework: $published (no ../streamrune sibling)"
-    if (providers.gradleProperty("requireFrameworkSibling").map { it != "false" }.getOrElse(false)) {
-        throw GradleException(
-            "$message. -PrequireFrameworkSibling needs a framework checkout in ../streamrune: " +
-                "git clone https://github.com/StreamRune/streamrune.git ../streamrune")
-    }
-    logger.warn(message)
+        "StreamRune framework: composite $frameworkDir @ ${revision?.ifEmpty { null } ?: "unknown revision"}")
 }
 
 include(
@@ -451,7 +366,7 @@ include(
 )
 ```
 
-> **Directory placement (composite build):** The `file("../streamrune")` path in `settings.gradle.kts` is resolved relative to the project root. Your project directory must therefore sit **beside** the `streamrune/` checkout, not inside it or elsewhere. For example, if StreamRune is at `~/projects/streamrune`, create this project at `~/projects/ecommerce`. If you placed it somewhere else, either move the project or change the path in `settings.gradle.kts` to an absolute path pointing at your StreamRune checkout. If the directory check (`frameworkDir.isDirectory`) is false, Gradle skips the composite build and falls back to the published preview artifacts on the Maven Central snapshot repository (and to `mavenLocal()` only when you pass `-PuseMavenLocal=true`). Every build says which one it uses: `StreamRune framework: composite ../streamrune @ <revision>` with the checkout in place, the warning `StreamRune framework: Central snapshot 1.0.0-alpha-SNAPSHOT (no ../streamrune sibling)` without it. Pass `-PrequireFrameworkSibling` to make the second case fail the build. If you see compile errors for types that are present in the StreamRune source (e.g. `SubjectForgottenException`), look for that warning and check the path first.
+> **Directory placement (composite build):** `-PstreamruneLocal` without a value means `../streamrune`, resolved relative to the project root: your project directory then sits **beside** the `streamrune/` checkout, not inside it. For example, if StreamRune is at `~/projects/streamrune`, create this project at `~/projects/ecommerce`, or pass the checkout's path, `-PstreamruneLocal=/path/to/streamrune`. A path that holds no Gradle build (no `settings.gradle.kts`) fails the build. Every build says which framework it uses: `StreamRune framework: Maven Central 1.0.0` without the property, `StreamRune framework: composite ../streamrune @ <revision>` with it. If you see compile errors for types that are present in your StreamRune checkout, look for that line first.
 >
 > **Note:** `rootProject.name` does not affect composite build resolution. Gradle matches the included build by the directory path passed to `includeBuild(...)`, not by the project name. You may name the root project whatever you like.
 
@@ -523,14 +438,6 @@ subprojects {
             mavenLocal()
         }
         mavenCentral()
-        // StreamRune 1.0.0-alpha-SNAPSHOT is an unreleased preview published only to the Central
-        // snapshot repository; it serves the org.streamrune snapshots and nothing else. When
-        // ../streamrune exists, the composite build in settings.gradle.kts replaces these
-        // artifacts with the local framework source.
-        maven("https://central.sonatype.com/repository/maven-snapshots/") {
-            mavenContent { snapshotsOnly() }
-            content { includeGroup("org.streamrune") }
-        }
     }
 
     dependencies {

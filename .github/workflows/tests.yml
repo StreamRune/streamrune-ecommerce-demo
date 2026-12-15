@@ -20,11 +20,6 @@ jobs:
         with:
           path: streamrune-ecommerce-demo
 
-      - uses: actions/checkout@v7
-        with:
-          repository: StreamRune/streamrune
-          path: streamrune
-
       - uses: actions/setup-java@v6
         with:
           java-version: '25'
@@ -81,11 +76,6 @@ jobs:
         with:
           path: streamrune-ecommerce-demo
 
-      - uses: actions/checkout@v7
-        with:
-          repository: StreamRune/streamrune
-          path: streamrune
-
       - uses: actions/setup-java@v6
         with:
           java-version: '25'
@@ -126,11 +116,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: streamrune-ecommerce-demo
-
-      - uses: actions/checkout@v7
-        with:
-          repository: StreamRune/streamrune
-          path: streamrune
 
       - uses: actions/setup-java@v6
         with:

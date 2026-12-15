@@ -60,14 +60,6 @@ subprojects {
             mavenLocal()
         }
         mavenCentral()
-        // StreamRune 1.0.0-alpha-SNAPSHOT is an unreleased preview published only to the Central
-        // snapshot repository; it serves the org.streamrune snapshots and nothing else. When
-        // ../streamrune exists, the composite build in settings.gradle.kts replaces these
-        // artifacts with the local framework source.
-        maven("https://central.sonatype.com/repository/maven-snapshots/") {
-            mavenContent { snapshotsOnly() }
-            content { includeGroup("org.streamrune") }
-        }
     }
 
     dependencies {

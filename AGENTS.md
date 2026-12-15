@@ -32,15 +32,16 @@ Where each topic is written down:
 
 ## 2. Build and test
 
-**The framework comes from a sibling checkout when there is one.** With `../streamrune` present,
-`settings.gradle.kts` includes it as a composite build and the demo compiles against that source;
-without it, against the published preview in the Central snapshot repository. Every build says
-which, either `StreamRune framework: composite ../streamrune @ <revision>` or, as a warning,
-`StreamRune framework: Central snapshot 1.0.0-alpha-SNAPSHOT (no ../streamrune sibling)`. Pass
-`-PrequireFrameworkSibling` to turn the second case into a failure. Clone the framework next to the
-demo:
+**The framework comes from Maven Central unless you ask for a checkout.** The demo compiles
+against the StreamRune release `gradle/libs.versions.toml` names (`1.0.0`). `-PstreamruneLocal`
+makes `settings.gradle.kts` include `../streamrune` as a composite build, and the demo then compiles
+against that source; `-PstreamruneLocal=<path>` names another checkout, and a missing one fails the
+build. Every build says which, either `StreamRune framework: Maven Central 1.0.0` or
+`StreamRune framework: composite ../streamrune @ <revision>`. For a change that needs framework API
+the release lacks, clone the framework next to the demo and pass the property:
 
     git clone https://github.com/StreamRune/streamrune.git ../streamrune
+    ./gradlew build -PstreamruneLocal
 
 The build uses a Java 25 toolchain that Gradle finds among the installed JDKs and does not download,
 so install a JDK 25 first (GraalVM CE 25.0.1 builds the native images). Every module compiles, and
@@ -68,8 +69,9 @@ In `frontend/`, after `npm ci`:
   an unreachable backend fails the run instead of skipping.
 
 - **`quickCheck` is the inner loop, `build` is the gate.** A green `quickCheck` says nothing about
-  the applications' suites: run `./gradlew build` before every pull request, with the framework
-  branch the change needs checked out in `../streamrune`.
+  the applications' suites: run `./gradlew build` before every pull request (with
+  `-PstreamruneLocal` and the framework branch the change needs checked out in `../streamrune`,
+  when it needs one).
 - **Exit codes.** Never pipe Gradle through `tail`, `grep` or `head` when its result matters: the
   pipeline reports the status of its last command, not Gradle's. Redirect and print the status
   instead, `./gradlew build > build.log 2>&1; echo "EXIT=$?"`, and start a full build in the
@@ -80,8 +82,8 @@ In `frontend/`, after `npm ci`:
   their `<name>_view` tables on first use.
 - **CI.** The required checks of a pull request are `Spring backend integration tests`,
   `Quarkus backend integration tests`, `Micronaut backend integration tests`, `Shared module tests`
-  (which also runs `spotlessCheck` and the docs tests) and `dco`. CI checks out the framework's
-  `main` as the sibling, so a pull request is built against the framework's current source. The
+  (which also runs `spotlessCheck` and the docs tests) and `dco`. CI builds against the StreamRune
+  release from Maven Central, the version `gradle/libs.versions.toml` names. The
   other jobs and workflows run the README's run paths (Docker Compose, `bootRun`, the live
   Playwright suite), the mocked Playwright suite and the native-image smoke test.
 
@@ -198,10 +200,10 @@ In `frontend/`, after `npm ci`:
 
 - **`git stash` is shared** by every worktree of a clone, so another session can pop an entry. In a
   worktree, set work aside with a commit on your branch.
-- **The snapshot fallback.** Without `../streamrune` the demo compiles against the published preview,
-  which can lag the framework's `main`: a change that needs new framework API fails to compile, or
-  passes against framework code other than the one under review. `-PrequireFrameworkSibling` makes
-  that a failure.
+- **The release, not the framework's `main`.** Without `-PstreamruneLocal` the demo compiles against
+  the StreamRune release: a change that needs framework API not yet released fails to compile there,
+  and CI builds it the same way, so such a change waits for the framework release that brings the
+  API.
 - **`--enable-preview`.** A test or main class started from an IDE needs `--enable-preview` on its
   JVM as well.
 - **A GraalVM JDK.** On JDK 25 the Graal JIT is not supported with StreamRune, which refuses to start
