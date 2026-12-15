@@ -1036,6 +1036,7 @@ Then create `EventExplorerController` in the `org.streamrune.ecommerce.spring.co
 package org.streamrune.ecommerce.spring.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.springframework.context.SmartLifecycle;
@@ -1049,6 +1050,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.Version;
 import org.streamrune.ecommerce.queries.access.LiveFeed;
 import org.streamrune.ecommerce.queries.access.LiveFeedFrame;
 import org.streamrune.ecommerce.queries.access.LiveFeedFullException;
@@ -1096,6 +1098,12 @@ import reactor.core.publisher.FluxSink;
 @RequestMapping("/api/events")
 public class EventExplorerController implements SmartLifecycle {
 
+  /** Events read from the store in one call when a stream's history is assembled. */
+  static final int STREAM_PAGE_SIZE = 200;
+
+  /** The most events one stream's history answers; a longer stream answers its first ones. */
+  static final int MAX_STREAM_EVENTS = 5_000;
+
   /** Maximum number of frames buffered for a slow feed client before its stream is failed. */
   static final int SLOW_CLIENT_BUFFER = 256;
 
@@ -1128,7 +1136,7 @@ public class EventExplorerController implements SmartLifecycle {
     OwnerOrAdminAccess.requireAdmin(RequestCaller.current());
     // Both path values are client input: build them through the ingress doors.
     var stream = StreamId.of(AggregateType.of(aggregateType), AggregateId.of(aggregateId));
-    return eventStore.load(stream).events().stream().map(this::toMap).toList();
+    return history(stream).stream().map(this::toMap).toList();
   }
 
   /**
@@ -1243,6 +1251,27 @@ public class EventExplorerController implements SmartLifecycle {
     return feedOpen;
   }
 
+  /**
+   * The events of a stream from its first version, in append order, whatever snapshot the stream
+   * holds: a snapshot shortens the load a command makes, not the history. The stream is read a page
+   * at a time. A stream longer than {@link #MAX_STREAM_EVENTS} answers its first {@link
+   * #MAX_STREAM_EVENTS} events.
+   */
+  private List<EventEnvelope> history(StreamId stream) {
+    List<EventEnvelope> events = new ArrayList<>();
+    Version after = Version.initial();
+    while (events.size() < MAX_STREAM_EVENTS) {
+      int wanted = Math.min(STREAM_PAGE_SIZE, MAX_STREAM_EVENTS - events.size());
+      List<EventEnvelope> page = eventStore.readStream(stream, after, wanted);
+      events.addAll(page);
+      if (page.size() < wanted) {
+        break;
+      }
+      after = page.getLast().version();
+    }
+    return events;
+  }
+
   private Map<String, Object> toMap(EventEnvelope env) {
     return Map.of(
         "globalOffset", env.globalOffset().value(),
@@ -1259,7 +1288,7 @@ public class EventExplorerController implements SmartLifecycle {
 The three endpoints serve different use cases:
 
 - `GET /api/events?offset=0&limit=50` — paginated read of the global stream, **ADMIN only**. The `offset` is **exclusive** — `readGlobalStream` returns events whose global offset is strictly greater than it. Because offsets start at 1, `offset=0` returns the full history; use the last `globalOffset` you received as the next request's `offset` to page forward. Each response item includes `globalOffset`, `streamId`, `aggregateType`, `aggregateId`, `eventType`, `timestamp`, and the deserialized `payload`.
-- `GET /api/events/{aggregateType}/{aggregateId}` — the events of a single stream, returned in append order, **ADMIN only**. It reads them with `eventStore.load(stream)`, the load a command makes, which starts after the stream's latest snapshot: for a stream that has one — Chapter 8's policy snapshots an aggregate every fifth event — the answer holds the events recorded after the snapshot, not the stream's whole history. The global list above holds every event. A stream is the pair of the aggregate type its decider is registered under and the id the command bus's id extractor returned when the events were appended, written `<aggregateType>:<aggregateId>`. An order placed as `o-1` lives in `order:o-1`, and reserving stock for `p-1` writes to `inventory:p-1` while the product `p-1` stays in `product:p-1`. Both path values are client input and go through the ingress doors (`AggregateType.of`, `AggregateId.of`); a type outside `[a-z][a-z0-9_]{0,31}` is a `400`.
+- `GET /api/events/{aggregateType}/{aggregateId}` — the events of a single stream, returned in append order, **ADMIN only**. It reads the stream from its first version with `eventStore.readStream`, a page of 200 at a time, and not with `eventStore.load(stream)`, the load a command makes: `load` starts after the stream's latest snapshot — Chapter 8's policy snapshots an aggregate every fifth event — and would leave the events before it out of the history. The answer holds the whole stream, up to `MAX_STREAM_EVENTS` (5,000) events; a longer stream answers its first 5,000. The global list above holds every event. A stream is the pair of the aggregate type its decider is registered under and the id the command bus's id extractor returned when the events were appended, written `<aggregateType>:<aggregateId>`. An order placed as `o-1` lives in `order:o-1`, and reserving stock for `p-1` writes to `inventory:p-1` while the product `p-1` stays in `product:p-1`. Both path values are client input and go through the ingress doors (`AggregateType.of`, `AggregateId.of`); a type outside `[a-z][a-z0-9_]{0,31}` is a `400`.
 - `GET /api/events/sse` — a persistent SSE connection, **open to every caller, naming no stream and carrying no payload, and live**. `LiveFeed` registers the connection with the app's one reader, which reads the head of the global stream for it (`lastGlobalOffset()`), sends a `: connected` comment, and hands it what its polls of `readGlobalStream` return from that offset on: one SSE frame per event stored while the client is connected, none for the events before. The `id` field is the global offset; the `data` field is the JSON of a `LiveFeedFrame`, an object with `globalOffset`, `aggregateType`, `eventType` and `timestamp`. There is no `event` field: an unnamed frame is what the browser's `EventSource` hands to `onmessage`, and the frontend in Chapter 16 relies on that. The reader polls once a second, and after five quiet seconds it sends every client a `: keepalive` comment. When 100 connections are open, the next one is answered `503 Service Unavailable` with `Retry-After: 5`.
 
 **Why two of them need ADMIN.** `payload` is `env.event()`: the event as the event store reads it. The store is the crypto-aware one from Chapter 6, and it decrypts `@Encrypted` fields on the way out. So the list and the stream history show a customer's name, e-mail, address and phone **in plain text** for as long as that customer's key exists; only after the key is erased (Chapter 7) do the same fields come back as `[REDACTED]`. Encryption at rest protects the database, not this endpoint. Both methods therefore start with `OwnerOrAdminAccess.requireAdmin(RequestCaller.current())`, the check from Chapter 9 that the admin endpoints use (Chapters 12 and 14): for anyone but an `ADMIN` — the role together with an identity — the answer is `403`, and no event is read.

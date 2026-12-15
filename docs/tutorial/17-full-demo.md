@@ -483,15 +483,16 @@ curl -s -X POST http://localhost:8080/api/orders/ord-2/cancel \
   -d '{"reason": "changed my mind"}'
 ```
 
-The cancellation is one `OrderCancelled`, and every cancellation is undone by the order cancellation process manager (Chapter 11): it releases the stock of each line and cancels the payment, which refunds a captured payment in full. Watch both, in the payment stream and in the inventory stream. The payment's stream is short and the stream endpoint of Chapter 15 returns it whole. The widget's inventory stream is long — the seed data, the earlier orders — and has a snapshot, after which that endpoint starts (Chapter 15, Step 5), so read the order's inventory events from the table instead:
+The cancellation is one `OrderCancelled`, and every cancellation is undone by the order cancellation process manager (Chapter 11): it releases the stock of each line and cancels the payment, which refunds a captured payment in full. Watch both, in the payment stream and in the inventory stream. The stream endpoint of Chapter 15 returns a stream whole. The widget's inventory stream is long — the seed data, the earlier orders — and holds the events of other orders too, so the second call keeps the ones that name `ord-2`:
 
 ```bash
 curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" \
   http://localhost:8080/api/events/payment/pay-ord-2 | jq '[.[].eventType]'
 # ["PaymentInitiated", "PaymentCaptured", "PaymentRefunded"]
 
-docker compose exec postgres psql -U postgres -d streamrune_ecommerce -tA -c \
-  "SELECT event_type FROM event_stream WHERE aggregate_type = 'inventory' AND aggregate_id = 'prod-widget' AND payload->>'orderId' = 'ord-2' ORDER BY global_offset;"
+curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" \
+  http://localhost:8080/api/events/inventory/prod-widget \
+  | jq -r '.[] | select(.payload.orderId == "ord-2") | .eventType'
 # StockReserved
 # StockReleased
 

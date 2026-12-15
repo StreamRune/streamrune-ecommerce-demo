@@ -13,6 +13,7 @@ import io.micronaut.test.extensions.junit5.annotation.MicronautTest;
 import jakarta.inject.Inject;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -94,5 +95,53 @@ class EventExplorerAccessIT extends AbstractIntegrationTest {
     assertThat(payload)
         .containsEntry("name", "Admin Visible")
         .containsEntry("email", "admin-visible@example.com");
+  }
+
+  @Test
+  void aStreamLongerThanTheSnapshotIntervalAnswersItsWholeHistory() {
+    String pid = "m-long-" + System.nanoTime();
+    // The bus snapshots every 100 events, the default of streamrune.snapshot-every-n-events.
+    int shipments = 105;
+    String product =
+        """
+        {"productId": "%s", "name": "Long Stream Widget", "description": "history",
+         "category": "Test", "price": 5.00}"""
+            .formatted(pid);
+    var created =
+        client
+            .toBlocking()
+            .exchange(
+                HttpRequest.POST("/api/products", product)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .header("X-User-Role", "ADMIN")
+                    .header("X-User-Id", "test-admin"));
+    assertThat(created.getStatus().getCode()).isBetween(200, 299);
+    for (int quantity = 1; quantity <= shipments; quantity++) {
+      var response =
+          client
+              .toBlocking()
+              .exchange(
+                  HttpRequest.POST(
+                          "/api/inventory/" + pid + "/receive", "{\"quantity\": " + quantity + "}")
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .header("X-User-Role", "ADMIN")
+                      .header("X-User-Id", "test-admin"));
+      assertThat(response.getStatus().getCode()).isBetween(200, 299);
+    }
+
+    List<Map<String, Object>> events =
+        client
+            .toBlocking()
+            .retrieve(
+                HttpRequest.GET("/api/events/inventory/" + pid)
+                    .header("X-User-Role", "ADMIN")
+                    .header("X-User-Id", "test-admin"),
+                Argument.listOf(Argument.mapOf(String.class, Object.class)));
+
+    // A load of the stream would start after the hundredth event.
+    assertThat(events).hasSize(shipments);
+    assertThat(events)
+        .extracting(e -> ((Number) ((Map<?, ?>) e.get("payload")).get("quantity")).intValue())
+        .containsExactlyElementsOf(IntStream.rangeClosed(1, shipments).boxed().toList());
   }
 }

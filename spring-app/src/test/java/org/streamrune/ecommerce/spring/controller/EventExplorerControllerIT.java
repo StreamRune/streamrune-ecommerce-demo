@@ -164,6 +164,45 @@ class EventExplorerControllerIT extends AbstractIntegrationTest {
   }
 
   @Test
+  void aStreamLongerThanTheSnapshotIntervalAnswersItsWholeHistory() {
+    String pid = "evt-long-" + System.nanoTime();
+    int shipments = 8;
+    createProduct(pid);
+    for (int quantity = 1; quantity <= shipments; quantity++) {
+      client
+          .post()
+          .uri("/api/inventory/" + pid + "/receive")
+          .header("X-User-Id", "admin-1")
+          .header("X-User-Role", "ADMIN")
+          .contentType(MediaType.APPLICATION_JSON)
+          .bodyValue("{\"quantity\": " + quantity + "}")
+          .exchange()
+          .expectStatus()
+          .is2xxSuccessful();
+    }
+
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> events =
+        client
+            .get()
+            .uri("/api/events/inventory/" + pid)
+            .header("X-User-Id", "admin-1")
+            .header("X-User-Role", "ADMIN")
+            .exchange()
+            .expectStatus()
+            .isOk()
+            .expectBody(List.class)
+            .returnResult()
+            .getResponseBody();
+
+    // The bus snapshots every fifth event, so a load would start after the fifth.
+    assertThat(events).hasSize(shipments);
+    assertThat(events)
+        .extracting(e -> ((Number) ((Map<?, ?>) e.get("payload")).get("quantity")).intValue())
+        .containsExactly(1, 2, 3, 4, 5, 6, 7, 8);
+  }
+
+  @Test
   void streamEventsByNonExistentStreamIdReturnsEmptyList() {
     @SuppressWarnings("unchecked")
     List<Map<String, Object>> events =

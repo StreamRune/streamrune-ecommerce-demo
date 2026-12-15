@@ -1,11 +1,14 @@
 package org.streamrune.ecommerce.quarkus;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -79,5 +82,47 @@ class EventExplorerAccessIT {
         .body("[0].eventType", equalTo("CustomerRegistered"))
         .body("[0].payload.name", equalTo("Admin Visible"))
         .body("[0].payload.email", equalTo("admin-visible@example.com"));
+  }
+
+  @Test
+  void aStreamLongerThanTheSnapshotIntervalAnswersItsWholeHistory() {
+    String pid = "q-long-" + System.nanoTime();
+    // The bus snapshots every 100 events, the default of streamrune.snapshot-every-n-events.
+    int shipments = 105;
+    given()
+        .header("X-User-Role", "ADMIN")
+        .header("X-User-Id", "test-admin")
+        .contentType(ContentType.JSON)
+        .body(
+            """
+            {"productId": "%s", "name": "Long Stream Widget", "description": "history",
+             "category": "Test", "price": 5.00}"""
+                .formatted(pid))
+        .when()
+        .post("/api/products")
+        .then()
+        .statusCode(200);
+    for (int quantity = 1; quantity <= shipments; quantity++) {
+      given()
+          .header("X-User-Role", "ADMIN")
+          .header("X-User-Id", "test-admin")
+          .contentType(ContentType.JSON)
+          .body("{\"quantity\": " + quantity + "}")
+          .when()
+          .post("/api/inventory/" + pid + "/receive")
+          .then()
+          .statusCode(200);
+    }
+
+    // A load of the stream would start after the hundredth event.
+    given()
+        .header("X-User-Role", "ADMIN")
+        .header("X-User-Id", "test-admin")
+        .when()
+        .get("/api/events/inventory/" + pid)
+        .then()
+        .statusCode(200)
+        .body("$", hasSize(shipments))
+        .body("payload.quantity", contains(IntStream.rangeClosed(1, shipments).boxed().toArray()));
   }
 }
