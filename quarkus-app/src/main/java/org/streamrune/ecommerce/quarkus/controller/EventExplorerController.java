@@ -11,6 +11,7 @@ import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.sse.OutboundSseEvent;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.streamrune.core.EventEnvelope;
@@ -19,6 +20,7 @@ import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.AggregateType;
 import org.streamrune.core.types.GlobalOffset;
 import org.streamrune.core.types.StreamId;
+import org.streamrune.core.types.Version;
 import org.streamrune.ecommerce.queries.access.LiveFeed;
 import org.streamrune.ecommerce.queries.access.LiveFeedFrame;
 import org.streamrune.ecommerce.queries.access.LiveFeedFullException;
@@ -68,6 +70,12 @@ import org.streamrune.quarkus.StreamRuneRequestContextHolder;
 @Produces(MediaType.APPLICATION_JSON)
 public class EventExplorerController {
 
+  /** Events read from the store in one call when a stream's history is assembled. */
+  static final int STREAM_PAGE_SIZE = 200;
+
+  /** The most events one stream's history answers; a longer stream answers its first ones. */
+  static final int MAX_STREAM_EVENTS = 5_000;
+
   /** Maximum number of frames buffered for a slow feed client before its stream is failed. */
   static final int SLOW_CLIENT_BUFFER = 256;
 
@@ -101,7 +109,7 @@ public class EventExplorerController {
     OwnerOrAdminAccess.requireAdmin(RequestCaller.of(requestContext));
     // Both path values are client input: build them through the ingress doors.
     var stream = StreamId.of(AggregateType.of(aggregateType), AggregateId.of(aggregateId));
-    return eventStore.load(stream).events().stream().map(this::toMap).toList();
+    return history(stream).stream().map(this::toMap).toList();
   }
 
   /**
@@ -210,6 +218,27 @@ public class EventExplorerController {
   @PreDestroy
   public void closeFeed() {
     liveFeed.close();
+  }
+
+  /**
+   * The events of a stream from its first version, in append order, whatever snapshot the stream
+   * holds: a snapshot shortens the load a command makes, not the history. The stream is read a page
+   * at a time. A stream longer than {@link #MAX_STREAM_EVENTS} answers its first {@link
+   * #MAX_STREAM_EVENTS} events.
+   */
+  private List<EventEnvelope> history(StreamId stream) {
+    List<EventEnvelope> events = new ArrayList<>();
+    Version after = Version.initial();
+    while (events.size() < MAX_STREAM_EVENTS) {
+      int wanted = Math.min(STREAM_PAGE_SIZE, MAX_STREAM_EVENTS - events.size());
+      List<EventEnvelope> page = eventStore.readStream(stream, after, wanted);
+      events.addAll(page);
+      if (page.size() < wanted) {
+        break;
+      }
+      after = page.getLast().version();
+    }
+    return events;
   }
 
   private Map<String, Object> toMap(EventEnvelope env) {
