@@ -5,7 +5,8 @@ rootProject.name = "streamrune-ecommerce-demo"
 // that changes the framework and the demo together: Gradle then compiles every org.streamrune module
 // from that source. Without a value the checkout is ../streamrune (the default clone directory of
 // github.com/StreamRune/streamrune is lowercase, so the name matters on case-sensitive file
-// systems); -PstreamruneLocal=<path> names another one. Put streamruneLocal=true in
+// systems); -PstreamruneLocal=<path> names another one, absolute or relative to this directory (a
+// leading ~ is not expanded). Put streamruneLocal=true in
 // ~/.gradle/gradle.properties to make it the default of every build on your machine.
 // Every build says which framework it compiles against. The notice is printed while this script
 // runs: with the configuration cache on, a build that reuses a cache entry runs no settings script
@@ -13,10 +14,11 @@ rootProject.name = "streamrune-ecommerce-demo"
 val frameworkVersion: String? =
     file("gradle/libs.versions.toml").takeIf { it.isFile }?.readLines()
         ?.firstNotNullOfOrNull { Regex("""^streamrune\s*=\s*"([^"]+)"""").find(it)?.groupValues?.get(1) }
-val frameworkDir: File? =
+val frameworkPath: String? =
     providers.gradleProperty("streamruneLocal").orNull
-        ?.takeIf { it != "false" }
-        ?.let { file(if (it.isEmpty() || it == "true") "../streamrune" else it) }
+        ?.takeUnless { it.equals("false", ignoreCase = true) }
+        ?.let { if (it.isEmpty() || it.equals("true", ignoreCase = true)) "../streamrune" else it }
+val frameworkDir: File? = frameworkPath?.let { file(it) }
 if (frameworkDir == null) {
     logger.lifecycle("StreamRune framework: Maven Central ${frameworkVersion ?: "(version unknown)"}")
 } else {
@@ -48,7 +50,7 @@ if (frameworkDir == null) {
             }.standardOutput.asText.get().trim()
         }.getOrNull()
     logger.lifecycle(
-        "StreamRune framework: composite $frameworkDir @ ${revision?.ifEmpty { null } ?: "unknown revision"}")
+        "StreamRune framework: composite $frameworkPath @ ${revision?.ifEmpty { null } ?: "unknown revision"}")
 }
 
 include(

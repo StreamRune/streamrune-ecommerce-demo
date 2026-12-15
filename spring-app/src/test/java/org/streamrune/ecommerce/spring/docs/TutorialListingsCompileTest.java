@@ -44,8 +44,9 @@ import org.junit.jupiter.api.io.TempDir;
  * every import they show must resolve against the project of their chapter.
  *
  * <p><b>The classpath.</b> The test classpath of {@code spring-app} minus every entry under the
- * demo's root directory: the framework (the {@code ../streamrune} composite build or the published
- * artifacts) and the third-party libraries stay, the demo modules' compiled classes go.
+ * demo's root directory: the framework (the StreamRune release from Maven Central, or the {@code
+ * -PstreamruneLocal} composite build) and the third-party libraries stay, the demo modules'
+ * compiled classes go.
  *
  * <p><b>The Spring configuration.</b> Each listing of {@code StreamRuneConfig} grows out of the
  * listing before it, apart from the lines a chapter rewrites ({@link #REWRITES}).

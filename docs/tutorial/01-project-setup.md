@@ -114,7 +114,7 @@ git clone https://github.com/StreamRune/streamrune.git ../streamrune
 ./gradlew build -PstreamruneLocal
 ```
 
-With the property, Gradle resolves every `org.streamrune:*` coordinate from the framework source tree; `-PstreamruneLocal=<path>` points it at a checkout somewhere else. The other way is `mavenLocal()`: run `./gradlew publishToMavenLocal` in the framework checkout and pass `-PuseMavenLocal=true` to the project's build, which the root build file of Step 2 turns into a `mavenLocal()` repository ahead of Maven Central. `mavenLocal()` resolves whatever was last published to `~/.m2/repository`, so publish again whenever you pull new framework commits; a stale copy fails with `cannot find symbol` errors. The catalog version has to match the version the checkout publishes.
+With the property, Gradle resolves every `org.streamrune:*` coordinate from the framework source tree; `-PstreamruneLocal=<path>` points it at a checkout somewhere else. The other way is `mavenLocal()`: run `./gradlew publishToMavenLocal` in the framework checkout and pass `-PuseMavenLocal=true` to the project's build, which the root build file of Step 2 turns into a `mavenLocal()` repository ahead of Maven Central. `mavenLocal()` resolves whatever was last published to `~/.m2/repository`, so publish again whenever you pull new framework commits; a stale copy fails with `cannot find symbol` errors. The catalog version has to be the version the checkout publishes: framework `main` publishes a `-SNAPSHOT` above the latest release, such as `1.0.1-SNAPSHOT`, so set `streamrune` in the catalog to that version; with the release's version in the catalog, Gradle finds nothing for it in `~/.m2` and takes the release from Maven Central.
 
 ---
 
@@ -311,7 +311,8 @@ rootProject.name = "streamrune-ecommerce-demo"
 // that changes the framework and the demo together: Gradle then compiles every org.streamrune module
 // from that source. Without a value the checkout is ../streamrune (the default clone directory of
 // github.com/StreamRune/streamrune is lowercase, so the name matters on case-sensitive file
-// systems); -PstreamruneLocal=<path> names another one. Put streamruneLocal=true in
+// systems); -PstreamruneLocal=<path> names another one, absolute or relative to this directory (a
+// leading ~ is not expanded). Put streamruneLocal=true in
 // ~/.gradle/gradle.properties to make it the default of every build on your machine.
 // Every build says which framework it compiles against. The notice is printed while this script
 // runs: with the configuration cache on, a build that reuses a cache entry runs no settings script
@@ -319,10 +320,11 @@ rootProject.name = "streamrune-ecommerce-demo"
 val frameworkVersion: String? =
     file("gradle/libs.versions.toml").takeIf { it.isFile }?.readLines()
         ?.firstNotNullOfOrNull { Regex("""^streamrune\s*=\s*"([^"]+)"""").find(it)?.groupValues?.get(1) }
-val frameworkDir: File? =
+val frameworkPath: String? =
     providers.gradleProperty("streamruneLocal").orNull
-        ?.takeIf { it != "false" }
-        ?.let { file(if (it.isEmpty() || it == "true") "../streamrune" else it) }
+        ?.takeUnless { it.equals("false", ignoreCase = true) }
+        ?.let { if (it.isEmpty() || it.equals("true", ignoreCase = true)) "../streamrune" else it }
+val frameworkDir: File? = frameworkPath?.let { file(it) }
 if (frameworkDir == null) {
     logger.lifecycle("StreamRune framework: Maven Central ${frameworkVersion ?: "(version unknown)"}")
 } else {
@@ -354,7 +356,7 @@ if (frameworkDir == null) {
             }.standardOutput.asText.get().trim()
         }.getOrNull()
     logger.lifecycle(
-        "StreamRune framework: composite $frameworkDir @ ${revision?.ifEmpty { null } ?: "unknown revision"}")
+        "StreamRune framework: composite $frameworkPath @ ${revision?.ifEmpty { null } ?: "unknown revision"}")
 }
 
 include(
@@ -366,7 +368,7 @@ include(
 )
 ```
 
-> **Directory placement (composite build):** `-PstreamruneLocal` without a value means `../streamrune`, resolved relative to the project root: your project directory then sits **beside** the `streamrune/` checkout, not inside it. For example, if StreamRune is at `~/projects/streamrune`, create this project at `~/projects/ecommerce`, or pass the checkout's path, `-PstreamruneLocal=/path/to/streamrune`. A path that holds no Gradle build (no `settings.gradle.kts`) fails the build. Every build says which framework it uses: `StreamRune framework: Maven Central 1.0.0` without the property, `StreamRune framework: composite ../streamrune @ <revision>` with it. If you see compile errors for types that are present in your StreamRune checkout, look for that line first.
+> **Directory placement (composite build):** `-PstreamruneLocal` without a value means `../streamrune`, resolved relative to the project root: your project directory then sits **beside** the `streamrune/` checkout, not inside it. For example, if StreamRune is at `~/projects/streamrune`, create this project at `~/projects/ecommerce`, or pass the checkout's path, `-PstreamruneLocal=/path/to/streamrune`, absolute or relative to the project root (a leading `~` is not expanded). A path that holds no Gradle build (no `settings.gradle.kts`) fails the build. Every build says which framework it uses: `StreamRune framework: Maven Central 1.0.0` without the property, `StreamRune framework: composite ../streamrune @ <revision>` with it. If you see compile errors for types that are present in your StreamRune checkout, look for that line first.
 >
 > **Note:** `rootProject.name` does not affect composite build resolution. Gradle matches the included build by the directory path passed to `includeBuild(...)`, not by the project name. You may name the root project whatever you like.
 

@@ -17,8 +17,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: streamrune-ecommerce-demo
 
       - uses: actions/setup-java@v6
         with:
@@ -34,7 +32,6 @@ jobs:
         run: docker info
 
       - name: Run :spring-app:test
-        working-directory: streamrune-ecommerce-demo
         run: ./gradlew :spring-app:test --console=plain --no-daemon
 
       - name: Upload test reports on failure
@@ -43,8 +40,8 @@ jobs:
         with:
           name: spring-app-test-reports
           path: |
-            streamrune-ecommerce-demo/spring-app/build/reports/tests/
-            streamrune-ecommerce-demo/spring-app/build/test-results/
+            spring-app/build/reports/tests/
+            spring-app/build/test-results/
 
   # The tests of every other module gate a pull request too: the access rule and the deciders are
   # unit-tested in the shared modules, and each of the three apps has its own integration suite
@@ -73,8 +70,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: streamrune-ecommerce-demo
 
       - uses: actions/setup-java@v6
         with:
@@ -91,11 +86,9 @@ jobs:
       # formatting of every module, so a required check fails on a formatting violation.
       - name: Check formatting
         if: matrix.id == 'shared-modules'
-        working-directory: streamrune-ecommerce-demo
         run: ./gradlew spotlessCheck --console=plain --no-daemon
 
       - name: Run ${{ matrix.tasks }}
-        working-directory: streamrune-ecommerce-demo
         run: ./gradlew ${{ matrix.tasks }} --console=plain --no-daemon
 
       - name: Upload test reports on failure
@@ -104,8 +97,8 @@ jobs:
         with:
           name: ${{ matrix.id }}-test-reports
           path: |
-            streamrune-ecommerce-demo/*/build/reports/tests/
-            streamrune-ecommerce-demo/*/build/test-results/
+            */build/reports/tests/
+            */build/test-results/
 
   run-paths:
     name: README run paths (Docker Compose, bootRun)
@@ -114,8 +107,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: streamrune-ecommerce-demo
 
       - uses: actions/setup-java@v6
         with:
@@ -130,15 +121,12 @@ jobs:
       # check) and fails when one exits, e.g. a backend that could not reach the database or an
       # image whose application was missing from the build context.
       - name: Quick Start - build the applications
-        working-directory: streamrune-ecommerce-demo
         run: ./gradlew :spring-app:bootJar :notifications-service:quarkusBuild --console=plain --no-daemon
 
       - name: Quick Start - docker compose up
-        working-directory: streamrune-ecommerce-demo
         run: docker compose up -d --wait
 
       - name: Quick Start - backend, notifications service and frontend answer
-        working-directory: streamrune-ecommerce-demo
         run: bash scripts/wait-for-http.sh http://localhost:8080/actuator/health '"status":"UP"' http://localhost:8090/health '' http://localhost:3000 ''
 
       # The frontend against the backend, with the stack of the Quick Start up: the Playwright
@@ -160,16 +148,16 @@ jobs:
         with:
           node-version: '26'
           cache: 'npm'
-          cache-dependency-path: streamrune-ecommerce-demo/frontend/package-lock.json
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Quick Start - install the Playwright suite
-        working-directory: streamrune-ecommerce-demo/frontend
+        working-directory: frontend
         run: |
           npm ci
           npx playwright install --with-deps chromium
 
       - name: Quick Start - Playwright suite against the running stack
-        working-directory: streamrune-ecommerce-demo/frontend
+        working-directory: frontend
         env:
           E2E_REQUIRE_BACKEND: '1'
           E2E_REUSE_SERVER: '1'
@@ -183,39 +171,33 @@ jobs:
         with:
           name: playwright-report-running-stack
           path: |
-            streamrune-ecommerce-demo/frontend/playwright-report/
-            streamrune-ecommerce-demo/frontend/test-results/
+            frontend/playwright-report/
+            frontend/test-results/
 
       - name: Quick Start - logs on failure
         if: failure()
-        working-directory: streamrune-ecommerce-demo
         run: docker compose logs --no-color
 
       - name: Quick Start - docker compose down
         if: always()
-        working-directory: streamrune-ecommerce-demo
         run: docker compose down -v
 
       # "Running Individually": only the database and the broker in Docker, the application from
       # Gradle, on an empty database it has to create the schema in.
       - name: Running Individually - start PostgreSQL and RabbitMQ
-        working-directory: streamrune-ecommerce-demo
         run: docker compose up -d --wait postgres rabbitmq
 
       - name: Running Individually - bootRun answers
-        working-directory: streamrune-ecommerce-demo
         run: |
           ./gradlew :spring-app:bootRun --console=plain --no-daemon > bootrun.log 2>&1 &
           bash scripts/wait-for-http.sh http://localhost:8080/actuator/health '"status":"UP"'
 
       - name: Running Individually - application log on failure
         if: failure()
-        working-directory: streamrune-ecommerce-demo
         run: cat bootrun.log || true
 
       - name: Running Individually - docker compose down
         if: always()
-        working-directory: streamrune-ecommerce-demo
         run: docker compose down -v
 
   frontend-e2e:

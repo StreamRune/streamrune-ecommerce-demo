@@ -2330,8 +2330,8 @@ The write-ahead log lets reads run beside the one writer, `synchronous=FULL` syn
 
 ```dockerfile
 # Pre-built application: run ./gradlew :notifications-service:quarkusBuild locally first, then
-# docker compose build copies the result. This avoids needing the StreamRune framework source
-# inside the Docker build context.
+# docker compose build copies the result. The image holds no JDK build tools and downloads no
+# dependencies a second time.
 FROM eclipse-temurin:25-jre
 WORKDIR /app
 COPY notifications-service/build/quarkus-app/ ./
@@ -2349,8 +2349,8 @@ Create `Dockerfile.backend` in the project root:
 
 ```dockerfile
 # Pre-built JAR approach: run ./gradlew :spring-app:bootJar locally first,
-# then docker compose build copies the result. This avoids needing the
-# StreamRune framework source inside the Docker build context.
+# then docker compose build copies the result. The image holds no JDK build
+# tools and downloads no dependencies a second time.
 # Temurin (C2 JIT); a GraalVM JDK image needs -XX:-UseJVMCICompiler (StreamRune's production guide, "Supported JVMs").
 FROM eclipse-temurin:25-jre
 WORKDIR /app

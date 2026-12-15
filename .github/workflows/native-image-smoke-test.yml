@@ -79,8 +79,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: streamrune-ecommerce-demo
 
       # GraalVM CE 25.0.1, the GraalVM the README names for native builds, pinned to that release
       # rather than the latest GraalVM 25.
@@ -101,7 +99,6 @@ jobs:
       # plugin's version changes, so that the two move together.
       - name: Reachability-metadata repository without its schema (Spring, Micronaut)
         if: matrix.framework == 'spring' || matrix.framework == 'micronaut'
-        working-directory: streamrune-ecommerce-demo
         env:
           METADATA_VERSION: '1.0.23'
           METADATA_SHA256: '5e6e2c1334224ca1580d1d1f675e600a61dd3035d199c25f853594d6ec30fb0b'
@@ -121,14 +118,12 @@ jobs:
 
       - name: Build native image (Spring)
         if: matrix.framework == 'spring'
-        working-directory: streamrune-ecommerce-demo
         run: |
           ./gradlew :spring-app:nativeCompile \
             -x test -x spotlessCheck --no-daemon
 
       - name: Build native image (Quarkus)
         if: matrix.framework == 'quarkus'
-        working-directory: streamrune-ecommerce-demo
         run: |
           ./gradlew :quarkus-app:build \
             -Dquarkus.native.enabled=true \
@@ -137,14 +132,12 @@ jobs:
 
       - name: Build native image (Micronaut)
         if: matrix.framework == 'micronaut'
-        working-directory: streamrune-ecommerce-demo
         run: |
           ./gradlew :micronaut-app:nativeCompile \
             -x test -x spotlessCheck --no-daemon
 
       - name: Build native image (notifications service)
         if: matrix.framework == 'notifications'
-        working-directory: streamrune-ecommerce-demo
         run: |
           ./gradlew :notifications-service:build \
             -Dquarkus.native.enabled=true \
@@ -166,7 +159,6 @@ jobs:
       # micronaut-app/build.gradle.kts).
       - name: Smoke test (Spring)
         if: matrix.framework == 'spring'
-        working-directory: streamrune-ecommerce-demo
         env:
           SMOKE_SKIP_BUILD: '1'
           SMOKE_PG_CONTAINER: ${{ job.services.postgres.id }}
@@ -175,7 +167,6 @@ jobs:
 
       - name: Smoke test (Quarkus)
         if: matrix.framework == 'quarkus'
-        working-directory: streamrune-ecommerce-demo
         env:
           SMOKE_SKIP_BUILD: '1'
           SMOKE_PG_CONTAINER: ${{ job.services.postgres.id }}
@@ -184,7 +175,6 @@ jobs:
 
       - name: Smoke test (Micronaut)
         if: matrix.framework == 'micronaut'
-        working-directory: streamrune-ecommerce-demo
         env:
           SMOKE_SKIP_BUILD: '1'
           SMOKE_PG_CONTAINER: ${{ job.services.postgres.id }}
@@ -198,7 +188,6 @@ jobs:
       # UnsupportedFeatureError or an ERROR line in the binary's output.
       - name: Smoke test (notifications service)
         if: matrix.framework == 'notifications'
-        working-directory: streamrune-ecommerce-demo
         env:
           SMOKE_SKIP_BUILD: '1'
           SMOKE_RABBIT_CONTAINER: ${{ job.services.rabbitmq.id }}
