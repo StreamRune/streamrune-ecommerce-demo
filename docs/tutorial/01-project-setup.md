@@ -192,20 +192,51 @@ Nothing else is needed: Gradle downloads the latest `1.0.0-alpha-SNAPSHOT` build
 
 ---
 
+## What you write and what you copy
+
+The tutorial builds the application by hand: every class of `domain`, `commands`, `queries`, `projections` and `spring-app`, the build files, `application.yml`, the Compose file and the Dockerfile are listed in the chapters, and you type or paste them. Three parts are too large to read as listings and are not about StreamRune's Spring wiring, so you copy them from the demo's repository, [github.com/StreamRune/streamrune-ecommerce-demo](https://github.com/StreamRune/streamrune-ecommerce-demo), when their chapter comes:
+
+| Part | Chapter | What it is |
+|------|---------|------------|
+| `notifications-service/` | 13 | A separate Quarkus service on StreamRune's SQLite backend that consumes the integration events; the chapter explains its wiring with excerpts |
+| `frontend/` | 16 | The Next.js user interface; the chapter is a guided tour of it |
+| `scripts/two-backends-invariant.sh`, `scripts/wait-for-http.sh`, `scripts/money-and-stock-invariants.sql` | 17 | The script that runs two backends against one database, the wait helper it calls and the SQL checks it ends with |
+
+Clone the repository once, beside your project (and beside `streamrune/` if you chose Path A); each of those chapters copies from this clone with a `cp` command:
+
+```bash
+git clone https://github.com/StreamRune/streamrune-ecommerce-demo.git ../streamrune-ecommerce-demo
+```
+
+The parts you copy and the tutorial's listings belong together: the clone's `docs/tutorial/` is the tutorial that matches them. If the text you are reading is an older or newer copy, check out the commit or release it came with in the clone (`git -C ../streamrune-ecommerce-demo checkout <tag or commit>`), or read the tutorial from the clone itself.
+
+The repository also holds tests that the chapters name but do not list, most of them integration tests of the three apps. A chapter that names one says where it lives; read it there, or skip it: the steps of every chapter work without them.
+
+---
+
 ## Step by Step
 
 ### Step 0 — Create the project and the version catalog
 
-Create a root directory for the project and initialise Gradle:
+You need:
+
+- **JDK 25.** Gradle provisions the toolchain for the build, but `gradle init` and the wrapper need a JDK to start.
+- **Gradle 9**, installed on your machine, for the one-off `gradle init` below; every later command runs the project's own wrapper, `./gradlew` (Gradle 9.9.3 in the demo).
+- **Docker** with Docker Compose, for PostgreSQL from Step 5 on and, from Chapter 13, RabbitMQ and the whole stack.
+- **git**, for the framework checkout of Path A and for the parts you take from the demo's repository (see *What you write and what you copy* above).
+
+Create an empty root directory for the project and initialise Gradle in it. `gradle init` refuses a directory that already holds files, so run `git init` afterwards, not before; `--use-defaults` answers its questions (project name, build options) with the defaults:
 
 ```bash
 mkdir ecommerce && cd ecommerce
-gradle init --type basic --dsl kotlin
+gradle init --type basic --dsl kotlin --use-defaults
 ```
+
+It also writes a `gradle.properties` and the Gradle wrapper (`gradlew`, `gradle/wrapper/`); keep both.
 
 `gradle init` writes a small version catalog of its own, `gradle/libs.versions.toml`. The project uses the demo's catalog instead, so that all modules share its dependency aliases; replace the file before writing any build file.
 
-Create `gradle/libs.versions.toml` (copy from the real demo — only the key aliases used in this tutorial are shown here; copy the full file to get all aliases):
+Create `gradle/libs.versions.toml` with the demo's complete catalog. It holds every alias any chapter's build file uses — the Spring app's, the shared modules', the notifications service's of Chapter 13 — and also those of the repository's Quarkus and Micronaut apps, which this tutorial does not build; an alias no build file asks for costs nothing:
 
 ```toml
 [versions]
@@ -213,29 +244,139 @@ Create `gradle/libs.versions.toml` (copy from the real demo — only the key ali
 # (declared in the root build.gradle.kts). A ../streamrune checkout replaces it via the composite
 # build in settings.gradle.kts.
 streamrune = "1.0.0-alpha-SNAPSHOT"
+# Frameworks
 spring-boot = "4.2.0"
 spring-dependency-management = "1.1.7"
+quarkus = "3.40.1.1"
+micronaut = "5.2.27"
+micronaut-serde = "3.2.6"
+micronaut-test = "5.2.0"
+micronaut-application = "5.1.0"
+micronaut-sql = "7.2.0"
+# The Micronaut Micrometer module for core 5.2 (the version the micronaut-platform 5.2 BOM pairs with
+# the serde, sql and test versions above).
+micronaut-micrometer = "6.1.0"
+# The Micronaut tracing module of the micronaut-platform 5.2 BOM: the OpenTelemetry bean and the
+# spans of the HTTP server.
+micronaut-tracing = "8.3.0"
+
+# Core
+# spring-app runs the Jackson that Spring Boot manages (2.21.8); this version reaches the shared
+# modules, quarkus-app and micronaut-app.
 jackson = "2.22.4"
+postgresql = "42.7.15"
+# Kept in step with the StreamRune framework build (Flyway 13 accepts PostgreSQL 18 without the "Flyway upgrade
+# recommended" WARN that 10.22.0 logged). The framework's event store applies its schema at startup, so no demo
+# module declares these two aliases; Flyway reaches the apps through streamrune-postgres.
+flyway = "13.13.0"
+slf4j = "2.0.20"
+
+# Validation
 jakarta-validation = "3.0.2"
+# micronaut-app's command validator; the version Spring Boot manages for spring-app.
+hibernate-validator = "9.1.6.Final"
+
+# Messaging
+rabbitmq = "5.25.0"
+
+# Observability
+# The OpenTelemetry version Spring Boot 4.2 manages: spring-app's API matches the SDK of its tracing.
+opentelemetry = "1.68.0"
+# The OpenTelemetry version micronaut-tracing 8.3 builds on: micronaut-app's OTLP exporter matches
+# the SDK that module brings. Spring Boot and Quarkus manage the OpenTelemetry of their apps.
+opentelemetry-micronaut = "1.64.0"
+
+# Jakarta
+jakarta-annotation = "3.0.0"
+
+# Other
+snakeyaml = "2.7"
+# Kept in step with the StreamRune framework build: streamrune-micronaut compiles against it, and
+# the Quarkus BOM manages the same version. micronaut-app's dependency-management plugin applies this
+# version to the framework's request for Reactor too.
+reactor = "3.9.0"
+
+# Testing
+junit = "6.1.3"
+testcontainers = "2.0.5"
 assertj = "3.27.7"
+awaitility = "4.2.2"
+
+# Build plugins
 spotless = "7.1.0"
-# ... (see the full catalog in the real demo for all aliases)
+graalvm = "1.1.20"
 
 [libraries]
+# Jackson
 jackson-databind = { module = "com.fasterxml.jackson.core:jackson-databind", version.ref = "jackson" }
+
+# Database
+postgresql = { module = "org.postgresql:postgresql", version.ref = "postgresql" }
+flyway-core = { module = "org.flywaydb:flyway-core", version.ref = "flyway" }
+flyway-postgresql = { module = "org.flywaydb:flyway-database-postgresql", version.ref = "flyway" }
+slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
+
+# Validation
 jakarta-validation-api = { module = "jakarta.validation:jakarta.validation-api", version.ref = "jakarta-validation" }
+hibernate-validator = { module = "org.hibernate.validator:hibernate-validator", version.ref = "hibernate-validator" }
+
+# Messaging
+rabbitmq-client = { module = "com.rabbitmq:amqp-client", version.ref = "rabbitmq" }
+
+# Observability
+opentelemetry-api = { module = "io.opentelemetry:opentelemetry-api", version.ref = "opentelemetry" }
+opentelemetry-exporter-otlp-micronaut = { module = "io.opentelemetry:opentelemetry-exporter-otlp", version.ref = "opentelemetry-micronaut" }
+
+# Spring
 spring-boot-starter-test = { module = "org.springframework.boot:spring-boot-starter-test", version.ref = "spring-boot" }
+
+# Quarkus
+quarkus-bom = { module = "io.quarkus:quarkus-bom", version.ref = "quarkus" }
+
+# Micronaut
+micronaut-jdbc-hikari = { module = "io.micronaut.sql:micronaut-jdbc-hikari", version.ref = "micronaut-sql" }
+micronaut-inject = { module = "io.micronaut:micronaut-inject", version.ref = "micronaut" }
+micronaut-graal = { module = "io.micronaut:micronaut-graal", version.ref = "micronaut" }
+micronaut-inject-java = { module = "io.micronaut:micronaut-inject-java", version.ref = "micronaut" }
+micronaut-http-server-netty = { module = "io.micronaut:micronaut-http-server-netty", version.ref = "micronaut" }
+micronaut-management = { module = "io.micronaut:micronaut-management", version.ref = "micronaut" }
+micronaut-micrometer-core = { module = "io.micronaut.micrometer:micronaut-micrometer-core", version.ref = "micronaut-micrometer" }
+micronaut-micrometer-annotation = { module = "io.micronaut.micrometer:micronaut-micrometer-annotation", version.ref = "micronaut-micrometer" }
+micronaut-tracing-annotation = { module = "io.micronaut.tracing:micronaut-tracing-annotation", version.ref = "micronaut-tracing" }
+micronaut-tracing-opentelemetry-http = { module = "io.micronaut.tracing:micronaut-tracing-opentelemetry-http", version.ref = "micronaut-tracing" }
+micronaut-serde-jackson = { module = "io.micronaut.serde:micronaut-serde-jackson", version.ref = "micronaut-serde" }
+micronaut-serde-processor = { module = "io.micronaut.serde:micronaut-serde-processor", version.ref = "micronaut-serde" }
+micronaut-test-junit5 = { module = "io.micronaut.test:micronaut-test-junit5", version.ref = "micronaut-test" }
+
+# Jakarta
+jakarta-annotation-api = { module = "jakarta.annotation:jakarta.annotation-api", version.ref = "jakarta-annotation" }
+
+# Other
+snakeyaml = { module = "org.yaml:snakeyaml", version.ref = "snakeyaml" }
+reactor-core = { module = "io.projectreactor:reactor-core", version.ref = "reactor" }
+
+# Testing
+junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 assertj-core = { module = "org.assertj:assertj-core", version.ref = "assertj" }
+testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql", version.ref = "testcontainers" }
+testcontainers-junit = { module = "org.testcontainers:testcontainers-junit-jupiter", version.ref = "testcontainers" }
+testcontainers-rabbitmq = { module = "org.testcontainers:testcontainers-rabbitmq", version.ref = "testcontainers" }
+awaitility = { module = "org.awaitility:awaitility", version.ref = "awaitility" }
 
 [plugins]
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
+graalvm = { id = "org.graalvm.buildtools.native", version.ref = "graalvm" }
 spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }
 spring-dependency-management = { id = "io.spring.dependency-management", version.ref = "spring-dependency-management" }
+quarkus = { id = "io.quarkus", version.ref = "quarkus" }
+micronaut-application = { id = "io.micronaut.application", version.ref = "micronaut-application" }
 ```
 
-> Copy the complete `gradle/libs.versions.toml` from the real demo — it includes all aliases for later chapters (Quarkus, Micronaut, observability, testing, etc.).
+> The `streamrune` version is the framework preview the tutorial builds against (Path A replaces it with your checkout). Later chapters add no catalog entries: when a chapter's build file names `libs.rabbitmq.client` or `libs.plugins.quarkus`, the alias is already here.
 
 ### Step 1 — Create the Gradle project structure
+
+Paths B and C use this same file: when `../streamrune` does not exist, the composite build block does nothing and the build uses the published artifacts.
 
 Open `settings.gradle.kts` and replace its contents with the composite build version (Path A):
 
@@ -533,7 +674,7 @@ dependencies {
 
 > `spring-boot-starter-webflux` is added now because Chapter 15 (Server-Sent Events) streams `Flux<ServerSentEvent<String>>` from the reactive stack (Spring WebFlux and Reactor). Adding it here prevents a compilation failure when you reach that chapter.
 >
-> The project has no Spring Security, and StreamRune's Spring integration needs none: it starts without `spring-security-core`, in the JVM and in a native image alike. With the jar on the classpath, the integration would take a request's user, and its role, from the Spring Security principal; Chapter 9 decides where the demo's request identity comes from instead. `opentelemetry-api` is optional for the integration: without it StreamRune traces nothing. The `gradle/libs.versions.toml` catalog you copied from the real demo defines its alias, at the version Spring Boot manages, so that the API matches the SDK Chapter 15 adds.
+> The project has no Spring Security, and StreamRune's Spring integration needs none: it starts without `spring-security-core`, in the JVM and in a native image alike. With the jar on the classpath, the integration would take a request's user, and its role, from the Spring Security principal; Chapter 9 decides where the demo's request identity comes from instead. `opentelemetry-api` is optional for the integration: without it StreamRune traces nothing. The catalog of Step 0 defines its alias, at the version Spring Boot manages, so that the API matches the SDK Chapter 15 adds.
 
 ### Step 5 — Start PostgreSQL
 

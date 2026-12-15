@@ -25,172 +25,9 @@ StreamRune's audit system has three parts that work together.
 
 ## Step by Step
 
-### Step 1 — Add @Auditable to order commands
+### Step 1 — Commands need no annotation
 
-The `@Auditable` annotation on commands is not actually what drives command auditing — `AuditCommandInterceptor` records every command regardless. Where `@Auditable` matters is on **queries** (Step 4). However, commands in the demo are already annotated as a documentation signal that these records are audit-significant. Open `domain/src/main/java/org/streamrune/ecommerce/domain/order/OrderCommand.java` and confirm it matches the source (no changes needed here — the annotation is on the query side):
-
-```java
-package org.streamrune.ecommerce.domain.order;
-
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
-import org.streamrune.core.Command;
-import org.streamrune.core.RequireRole;
-import org.streamrune.core.types.IdConstraints;
-import org.streamrune.ecommerce.domain.common.Money;
-
-public sealed interface OrderCommand extends Command {
-  /**
-   * Places an order. The constructor checks the order id's length, so every app that builds a
-   * {@code PlaceOrder} applies the same rule: a client-supplied order id must also become a valid
-   * saga id. The order stream takes any id {@code AggregateId.of} accepts, up to 255 characters,
-   * but the fulfillment saga that {@code OrderPlaced} starts is identified by {@code "fulfillment-"
-   * + orderId}, and a {@code SagaId} holds 255 characters at most. Refused only there, the order
-   * would already be placed and the saga could never start: its first event would be quarantined as
-   * poison and the order would stay {@code CREATED} for good. Refused here, the order endpoint
-   * answers {@code 400} and nothing is written. The message never echoes the id.
-   *
-   * <p>A blank order id or one with a control character is refused where the command bus builds the
-   * stream id with {@code AggregateId.of}, before anything is written, so the constructor adds only
-   * the length rule. The payment id {@code "pay-" + orderId} is shorter by eight characters than
-   * the saga id and fits whenever that does.
-   *
-   * <p>The customer id is at most 255 characters, the longest id a registered customer can have.
-   * The order read model indexes it (the customer's order list), and a database index entry holds a
-   * bounded number of bytes: a longer customer id would be stored in {@code OrderPlaced} and then
-   * fail every save of the order's row, which halts the order projection. Refused here, nothing is
-   * written. The message never echoes the id.
-   *
-   * <p>The lines are not empty and name each product once: stock is reserved per order and product,
-   * so two lines of one product would be reserved once. The message never echoes a product id.
-   */
-  record PlaceOrder(String orderId, String customerId, List<OrderLine> lines)
-      implements OrderCommand {
-
-    /** The prefix of the saga id the order starts: {@code "fulfillment-" + orderId}. */
-    public static final String SAGA_ID_PREFIX = "fulfillment-";
-
-    /** The longest order id whose saga id {@code "fulfillment-" + orderId} fits 255 characters. */
-    public static final int MAX_ORDER_ID_LENGTH =
-        IdConstraints.MAX_LENGTH - SAGA_ID_PREFIX.length();
-
-    public PlaceOrder {
-      requireValidOrderId(orderId);
-      requireValidCustomerId(customerId);
-      if (lines == null || lines.isEmpty()) {
-        throw new IllegalArgumentException("lines must not be empty");
-      }
-      Set<String> products = new HashSet<>();
-      for (OrderLine line : lines) {
-        if (line == null) {
-          throw new IllegalArgumentException("lines must not hold null");
-        }
-        if (!products.add(line.productId())) {
-          throw new IllegalArgumentException("lines must name each product once");
-        }
-      }
-      lines = List.copyOf(lines);
-    }
-
-    /**
-     * The length rule of an order id: at most {@value #MAX_ORDER_ID_LENGTH} characters, so that the
-     * saga id fits. A blank id or one with a control character is the command bus's to refuse. The
-     * message never echoes the id.
-     */
-    public static void requireValidOrderId(String orderId) {
-      if (orderId != null && orderId.length() > MAX_ORDER_ID_LENGTH) {
-        throw new IllegalArgumentException(
-            "orderId must be at most "
-                + MAX_ORDER_ID_LENGTH
-                + " characters, got "
-                + orderId.length());
-      }
-    }
-
-    /**
-     * The length rule of a customer id: at most {@value IdConstraints#MAX_LENGTH} characters, the
-     * longest id a registered customer can have, so that the order read model can index it. The
-     * message never echoes the id.
-     */
-    public static void requireValidCustomerId(String customerId) {
-      if (customerId != null && customerId.length() > IdConstraints.MAX_LENGTH) {
-        throw new IllegalArgumentException(
-            "customerId must be at most "
-                + IdConstraints.MAX_LENGTH
-                + " characters, got "
-                + customerId.length());
-      }
-    }
-  }
-
-  /**
-   * Confirms a placed order. The fulfillment saga sends it once the payment is captured and every
-   * line reserved; the order decider's guard refuses it from anybody else.
-   */
-  record ConfirmOrder(String orderId) implements OrderCommand {}
-
-  @RequireRole("ADMIN")
-  record ShipOrder(String orderId) implements OrderCommand {}
-
-  @RequireRole("ADMIN")
-  record DeliverOrder(String orderId) implements OrderCommand {}
-
-  record CancelOrder(String orderId, String reason) implements OrderCommand {}
-
-  /**
-   * One line of an order to place. The constructor checks the product id, so every app that builds
-   * a {@code PlaceOrder} applies the same rule: a client-supplied product id must become a valid
-   * inventory id. The saga reserves stock on the inventory aggregate whose id is the product id,
-   * and the inventory extractor builds that id with {@code AggregateId.of}, which refuses a control
-   * character or an id longer than 255 characters. Refused only there, the order would already be
-   * placed and paid for, and the saga would cancel it and the cancellation refund it. Refused here,
-   * the order endpoint answers {@code 400} and nothing is written. The message never echoes the id.
-   *
-   * <p>The order endpoints take a product and a quantity from the client and the unit price from
-   * the product catalogue.
-   *
-   * <p>{@link OrderEvent.OrderLine}, the line an {@code OrderPlaced} event records, has no such
-   * rule: it is rebuilt from the event log and from saga state, where a rule would make a stored
-   * order unreadable instead of stopping a write.
-   */
-  record OrderLine(String productId, int quantity, Money unitPrice) {
-
-    /** The longest product id: it is the inventory aggregate id, so the id bound applies as is. */
-    public static final int MAX_PRODUCT_ID_LENGTH = IdConstraints.MAX_LENGTH;
-
-    public OrderLine {
-      requireValidProductId(productId);
-      if (quantity <= 0) {
-        throw new IllegalArgumentException("quantity must be positive, got " + quantity);
-      }
-      if (unitPrice == null || unitPrice.amount() == null || unitPrice.amount().signum() <= 0) {
-        throw new IllegalArgumentException("unitPrice must be positive");
-      }
-    }
-
-    /**
-     * The rule a product id of an order line follows: present, at most {@value
-     * #MAX_PRODUCT_ID_LENGTH} characters, no control character. The message never echoes the id.
-     */
-    public static void requireValidProductId(String productId) {
-      if (productId == null || productId.isBlank()) {
-        throw new IllegalArgumentException("productId is required");
-      }
-      if (productId.length() > MAX_PRODUCT_ID_LENGTH) {
-        throw new IllegalArgumentException(
-            "productId must be at most "
-                + MAX_PRODUCT_ID_LENGTH
-                + " characters, got "
-                + productId.length());
-      }
-      IdConstraints.requireNoControlCharacters(productId, "productId");
-    }
-  }
-}
-```
-
-Order commands do not carry `@Auditable` themselves because `AuditCommandInterceptor` already records every command. The annotation is reserved for queries, where auditing must be selective.
+`AuditCommandInterceptor` (Step 3) records every command the bus dispatches, so the command records stay as Chapter 9 left them: nothing in `domain` changes in this chapter. `@Auditable` matters on **queries** (Step 4): only a query class that carries it is recorded.
 
 ### Step 2 — The PostgresAuditStore bean
 
@@ -735,7 +572,7 @@ Both the `Query` interface and the `ComplianceReport` result type are fully qual
 
 This query represents a compliance report request for a given time window. The `@Auditable` annotation tells `AuditingQueryBus` to record every dispatch — including who requested the report, when, and whether it succeeded. Compliance reports are themselves a sensitive operation that should be auditable: if a regulator asks "who pulled a compliance report last quarter?", you need this trail.
 
-In the real demo this record is a standalone illustration of the `@Auditable` opt-in: no handler is registered for it in `StreamRuneConfig.java`, and nothing dispatches it. It compiles and demonstrates the annotation contract, but it is not wired into any flow. Registering a handler — one that queries `audit_log` filtered by `occurred_at BETWEEN ? AND ?` and returns a structured report — is an optional extension you could add, not something the demo actually does. The important thing demonstrated here is the annotation contract: placing `@Auditable` on a dispatchable query record is the complete opt-in mechanism.
+In the real demo this record is a standalone illustration of the `@Auditable` opt-in: no handler is registered for it in `StreamRuneConfig.java`, and nothing dispatches it. It compiles and demonstrates the annotation contract, but it is not wired into any flow. As a consequence, nothing you run in this tutorial writes a query row to `audit_log`: every query the controllers dispatch is a routine read without `@Auditable`, and Step 7 checks the command rows only. A dispatched `@Auditable` query would add a row with a `null` `commandId` and `aggregateType` and an `eventCount` of 0. Registering a handler — one that queries `audit_log` filtered by `occurred_at BETWEEN ? AND ?` and returns a structured report — is an optional extension you could add, not something the demo actually does. The important thing demonstrated here is the annotation contract: placing `@Auditable` on a dispatchable query record is the complete opt-in mechanism.
 
 ### Step 7 — Verify
 
@@ -763,6 +600,14 @@ curl -X POST http://localhost:8080/api/orders \
 curl -v -X POST http://localhost:8080/api/orders/order-audit-1/ship \
   -H 'X-User-Id: customer-1' \
   -H 'X-User-Role: CUSTOMER'
+
+# Wait for the order read model: the access rule of Chapter 9 refuses the order's own
+# customer until the order's row exists, up to about six seconds after the order was placed
+for i in $(seq 30); do
+  curl -sf -o /dev/null http://localhost:8080/api/orders/order-audit-1 \
+    -H 'X-User-Id: customer-1' -H 'X-User-Role: CUSTOMER' && break
+  sleep 1
+done
 
 # Cancel it
 curl -X POST http://localhost:8080/api/orders/order-audit-1/cancel \
@@ -812,6 +657,10 @@ You should see the three entries of these calls first, newest first, and below t
   }
 ]
 ```
+
+The order of the keys inside an entry is not significant; your answer may print them in another order. Without the wait, the cancel is refused by the access rule in the controller (`403 Only an ADMIN or the customer themself may do this`) before it reaches the bus, and no `CancelOrder` row is written: send it again once the order reads back.
+
+The older `GDPR_FORGET` rows come in groups: a forget writes one row for the key deletion (its `commandId` starts with `gdpr-`, its `aggregateId` is the subject's hash, not the customer id) and one row for each purger it runs, all within the same moment. Which row is which shows in `error_message`, which this endpoint leaves out: the purger rows read `purged read model '<name>'` in the table query below.
 
 Each entry records the command type, the aggregate it targeted, the caller's identity, and the number of events produced. A `PlaceOrder` that creates one `OrderPlaced` event shows `eventCount: 1`. The row of a failed command also holds the exception message in `error_message`, which this endpoint leaves out. Read it from the table:
 

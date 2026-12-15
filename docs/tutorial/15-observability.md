@@ -146,7 +146,7 @@ management:
 import org.streamrune.core.tracing.StreamRuneTracing;
 ```
 
-and each of these bean methods gains a parameter, `StreamRuneTracing tracing`, and one call:
+and each of these bean methods gains a parameter, `StreamRuneTracing tracing`, and one call — nine methods in all: `commandBus`, `aggregateLocker`, `projectionRunner`, `orderFulfillmentSagaRunner`, `orderFulfillmentTimeoutRunner` and the four subscriptions:
 
 ```java
 StreamRuneTracing tracing, // a new parameter of each bean method below
@@ -162,7 +162,7 @@ StreamRuneTracing tracing, // a new parameter of each bean method below
 
 The listing of `StreamRuneConfig` at the end of the chapter has every one of them.
 
-**3c. Run Jaeger and place an order.** Jaeger collects the spans and shows them. It joins `docker-compose.yml` behind a profile of its own, `tracing`, so that `docker compose up` starts it only when asked; the `backend` service gets the two variables that turn its export on and point it at Jaeger. Replace `docker-compose.yml` with the stack of this chapter:
+**3c. Run Jaeger and place an order.** Jaeger collects the spans and shows them. It joins `docker-compose.yml` behind a profile of its own, `tracing`, so that `docker compose up` starts it only when asked; the `backend` service gets the two variables that turn its export on and point it at Jaeger. The listing is the whole file as it stands at the end of this chapter, with the services of Chapter 13 — the backend built from your JAR and the `notifications-service/` you copied. What this chapter adds is the `jaeger` service and the two variables under `backend` that send the spans to it; if you adapted your file (other host ports, say), carry those additions over rather than replacing it. Replace `docker-compose.yml` with the stack of this chapter:
 
 ```yaml
 services:
@@ -280,7 +280,16 @@ curl -s http://localhost:16686/api/v3/services
 ```
 
 ```json
-{"services":["ecommerce-spring","jaeger"]}
+{"services":["ecommerce-spring"]}
+```
+
+The same API returns the traces, for a check without a browser. A trace search needs a time window, `query.start_time_min` and `query.start_time_max`, as RFC 3339 times; the line below asks for the last hour (the first `date` is the macOS form, the second the GNU one) and prints the names of the spans it finds:
+
+```bash
+FROM=$(date -u -v-1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)
+TO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+curl -s "http://localhost:16686/api/v3/traces?query.service_name=ecommerce-spring&query.operation_name=command%2FPlaceOrder&query.start_time_min=$FROM&query.start_time_max=$TO" \
+  | jq -r '.result.resourceSpans[].scopeSpans[].spans[].name' | sort | uniq -c
 ```
 
 **What the trace of `PlaceOrder` holds.** One trace covers the request:
@@ -338,7 +347,7 @@ docker compose --profile tracing down -v
 The indicator performs these checks:
 
 1. Opens a JDBC connection to the `DataSource` and calls `conn.isValid(3)`. If this fails, the overall status is `DOWN` with an `error` detail.
-2. While that same connection is open and the database is up, it queries the head of the `event_stream` table directly via SQL (`SELECT global_offset, created_at FROM event_stream ORDER BY global_offset DESC LIMIT 1`) and reports `eventStore.lastGlobalOffset` and `eventStore.lastEventTimestamp` in the details. No `EventStore` bean is involved — the read is plain JDBC on the health-check connection. A probe failure (e.g. the table not yet migrated) is reported as an `eventStore.error` detail but does not flip the overall status.
+2. When the database is up, it asks the application's `EventStore` for the head of the event stream (`lastGlobalOffset()`) and reports it as `eventStore.lastGlobalOffset` in the details, the same call on every backend. A failure of that read (e.g. the table not yet migrated) is reported as an `eventStore.error` detail but does not flip the overall status.
 3. When a `SubscriptionHealthContributor` bean is present, reports each subscription's `state`, `lag`, `errorCount`, `status`, and `role` (its role under its lease, `LEADING` or `STANDBY`). If any subscription is `DOWN`, the overall health status becomes `DOWN`.
 4. Reports every background relay registered with the `BackgroundRelayHealthContributor` as a `relay.<name>` detail with `status`, `started`, `alive`, and `consecutiveFailures`. A relay that was started but whose poll thread has died is `DOWN`, and that turns the overall status `DOWN`: without this check `/actuator/health` would read `UP` while the outbox stopped publishing or dead-lettered commands stopped being replayed. A relay that is running but whose recent poll cycles failed (its database is unreachable, say) reads `DEGRADED` in its own block and leaves the overall status alone. A broker outage is not a failed cycle: the outbox relay records each refused publish on its entry, which stays `PENDING`, and reads `UP`; the backlog shows in `streamrune.outbox.pending` (Chapter 13, Step 4). The framework registers the relays it builds; in the demo those are the outbox relay (`relay.outbox-relay`), the outbox, inbox, dead-letter and saga dead-letter retention sweepers, and the saga compensation-retry sweeper. A relay you build yourself registers itself: the demo's `deadLetterRetryRunner` bean (Chapter 14) replaces the framework's runner and calls `relayHealth.registerDlqRetryRunner(runner)`, so it appears as `relay.dead-letter-retry`.
 
@@ -1250,7 +1259,7 @@ public class EventExplorerController implements SmartLifecycle {
 The three endpoints serve different use cases:
 
 - `GET /api/events?offset=0&limit=50` — paginated read of the global stream, **ADMIN only**. The `offset` is **exclusive** — `readGlobalStream` returns events whose global offset is strictly greater than it. Because offsets start at 1, `offset=0` returns the full history; use the last `globalOffset` you received as the next request's `offset` to page forward. Each response item includes `globalOffset`, `streamId`, `aggregateType`, `aggregateId`, `eventType`, `timestamp`, and the deserialized `payload`.
-- `GET /api/events/{aggregateType}/{aggregateId}` — all events for a single stream, returned in append order, **ADMIN only**. A stream is the pair of the aggregate type its decider is registered under and the id the command bus's id extractor returned when the events were appended, written `<aggregateType>:<aggregateId>`. An order placed as `o-1` lives in `order:o-1`, and reserving stock for `p-1` writes to `inventory:p-1` while the product `p-1` stays in `product:p-1`. Both path values are client input and go through the ingress doors (`AggregateType.of`, `AggregateId.of`); a type outside `[a-z][a-z0-9_]{0,31}` is a `400`.
+- `GET /api/events/{aggregateType}/{aggregateId}` — the events of a single stream, returned in append order, **ADMIN only**. It reads them with `eventStore.load(stream)`, the load a command makes, which starts after the stream's latest snapshot: for a stream that has one — Chapter 8's policy snapshots an aggregate every fifth event — the answer holds the events recorded after the snapshot, not the stream's whole history. The global list above holds every event. A stream is the pair of the aggregate type its decider is registered under and the id the command bus's id extractor returned when the events were appended, written `<aggregateType>:<aggregateId>`. An order placed as `o-1` lives in `order:o-1`, and reserving stock for `p-1` writes to `inventory:p-1` while the product `p-1` stays in `product:p-1`. Both path values are client input and go through the ingress doors (`AggregateType.of`, `AggregateId.of`); a type outside `[a-z][a-z0-9_]{0,31}` is a `400`.
 - `GET /api/events/sse` — a persistent SSE connection, **open to every caller, naming no stream and carrying no payload, and live**. `LiveFeed` registers the connection with the app's one reader, which reads the head of the global stream for it (`lastGlobalOffset()`), sends a `: connected` comment, and hands it what its polls of `readGlobalStream` return from that offset on: one SSE frame per event stored while the client is connected, none for the events before. The `id` field is the global offset; the `data` field is the JSON of a `LiveFeedFrame`, an object with `globalOffset`, `aggregateType`, `eventType` and `timestamp`. There is no `event` field: an unnamed frame is what the browser's `EventSource` hands to `onmessage`, and the frontend in Chapter 16 relies on that. The reader polls once a second, and after five quiet seconds it sends every client a `: keepalive` comment. When 100 connections are open, the next one is answered `503 Service Unavailable` with `Retry-After: 5`.
 
 **Why two of them need ADMIN.** `payload` is `env.event()`: the event as the event store reads it. The store is the crypto-aware one from Chapter 6, and it decrypts `@Encrypted` fields on the way out. So the list and the stream history show a customer's name, e-mail, address and phone **in plain text** for as long as that customer's key exists; only after the key is erased (Chapter 7) do the same fields come back as `[REDACTED]`. Encryption at rest protects the database, not this endpoint. Both methods therefore start with `OwnerOrAdminAccess.requireAdmin(RequestCaller.current())`, the check from Chapter 9 that the admin endpoints use (Chapters 12 and 14): for anyone but an `ADMIN` — the role together with an identity — the answer is `403`, and no event is read.
@@ -2629,7 +2638,6 @@ Expected response shape:
       "status": "UP",
       "details": {
         "eventStore.lastGlobalOffset": 42,
-        "eventStore.lastEventTimestamp": "2026-04-25T09:00:00Z",
         "subscription.order-fulfillment-saga": {
           "state": "RUNNING",
           "lag": 0,
@@ -2847,7 +2855,7 @@ Within one second you should see SSE frames appear in the first terminal, one pe
 
 ```
 id:17
-data:{"globalOffset":17,"aggregateType":"order","eventType":"OrderPlaced","timestamp":"2026-10-04T08:45:09.326626042Z"}
+data: {"globalOffset":17,"aggregateType":"order","eventType":"OrderPlaced","timestamp":"2026-10-04T08:45:09.326626042Z"}
 ```
 
 The frame says that an order was placed and when. It does not say that the order is `o-obs-1` or that `c-1` placed it: the stream id is not in it. The frames of the payment, the inventory and the order's confirmation follow, each with its own aggregate type and event type. When nothing happens for five seconds the terminal shows `: keepalive`, another comment. Stop `curl` and start it again: the new connection begins with `: connected` and shows none of the frames the first one received.
@@ -2902,7 +2910,7 @@ Within the polling interval the `ProfileUpdated` event arrives as a frame below 
 ```
 : keepalive
 
-data:{"customerId":"c-1","name":"Alice Smith","email":"alice.smith@example.com","address":"123 Main St","phone":"+1234567890"}
+data: {"customerId":"c-1","name":"Alice Smith","email":"alice.smith@example.com","address":"123 Main St","phone":"+1234567890"}
 id:21
 
 ```
@@ -2929,7 +2937,7 @@ Within the polling interval the `OrderPlaced` event arrives. The stored event ho
 ```
 : keepalive
 
-data:{"orderId":"o-obs-2","customerId":"c-1","lines":[{"productId":"p-1","quantity":1,"unitPrice":{"amount":21.99,"currency":"USD"}}],"total":{"amount":21.99,"currency":"USD"}}
+data: {"orderId":"o-obs-2","customerId":"c-1","lines":[{"productId":"p-1","quantity":1,"unitPrice":{"amount":21.99,"currency":"USD"}}],"total":{"amount":21.99,"currency":"USD"}}
 id:22
 
 ```
@@ -2948,7 +2956,7 @@ Two details of the wire. Lines that start with a colon are comments, which an SS
 
 **Tracing** goes through one value, the integration's `StreamRuneTracing` bean, which traces through the application's `OpenTelemetry` bean (here Spring Boot's SDK), or through the global OpenTelemetry the Java agent registers, and is `StreamRuneTracing.NOOP` without either. The integration hands it to what it builds; `StreamRuneConfig` hands it to what it builds itself: `tracing(...)` on the command bus, which adds `TracingCommandInterceptor` in the outermost slot of the chain, on the projection runner, the saga and timeout runners and the subscriptions, and `traced(...)` on the `PgAdvisoryLocker`. A command is one trace, `command/<CommandType>` with `lock/acquire`, `eventstore/load` and `eventstore/append` under it, under the HTTP request's span; the saga steps, subscription deliveries and outbox publishing it sets off are traces of their own, linked to the command whose events they handle. `streamrune.tracing.enabled` and one key per area switch the spans off. The attributes carry no payload, no `@Encrypted` value and nothing taken from the request's user or the crypto subject, but the ids go out as they are: where an aggregate's id is the customer's id, as here, it is in every trace of that customer's commands, and a refused command's span names the refusal by its type alone.
 
-**`StreamRuneHealthIndicator`** implements Spring Boot's `HealthIndicator` and checks things in sequence: the JDBC `DataSource` connection validity, the head of the `event_stream` table read directly via SQL on that same connection (reported as `eventStore.lastGlobalOffset`/`eventStore.lastEventTimestamp` — there is no `EventStore` dependency), the lag and error count of each registered subscription via `SubscriptionHealthContributor`, and the liveness of each background relay registered with `BackgroundRelayHealthContributor`. If the database is unreachable, the status is `DOWN` immediately. If any subscription reports `DOWN`, or a started relay's poll thread has died, the overall status is also `DOWN`. All checks are exposed as named details so that operators can distinguish a database failure from a subscription lag spike at a glance.
+**`StreamRuneHealthIndicator`** implements Spring Boot's `HealthIndicator` and checks things in sequence: the JDBC `DataSource` connection validity, the head of the event stream as the application's `EventStore` reports it (`eventStore.lastGlobalOffset`), the lag and error count of each registered subscription via `SubscriptionHealthContributor`, and the liveness of each background relay registered with `BackgroundRelayHealthContributor`. If the database is unreachable, the status is `DOWN` immediately. If any subscription reports `DOWN`, or a started relay's poll thread has died, the overall status is also `DOWN`. All checks are exposed as named details so that operators can distinguish a database failure from a subscription lag spike at a glance.
 
 **The aggregate lock's pool** reports to Micrometer once `withDedicatedPool` is handed `new MicrometerMetricsTrackerFactory(meterRegistry)`, HikariCP's tracker for a `MeterRegistry`; the locker still owns the pool and closes it. Its meters reach `/actuator/metrics` as `hikaricp.connections.*`, tagged `pool=streamrune-advisory-lock`: `active` at `max` with `pending` above zero is a saturated pool, and `timeout` counts the waits for a connection that ran out, each one an attempt of a command that failed with `LockException`.
 

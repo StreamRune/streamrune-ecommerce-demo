@@ -699,6 +699,8 @@ public class EcommerceIntegrationEventMapper implements OutboxEventMapper {
 }
 ```
 
+The mapper decides what leaves the database, so the demo holds it to a test: `EcommerceIntegrationEventMapperTest` maps the events of every aggregate and checks which produce an entry: the customer events and `OrderPlaced`, which carry personal data, produce none, and neither do `PaymentInitiated`, `OrderCancellationReapplied` and the reservation events; every forwarded event produces one on its own stream, and no payload names a customer. It is 350 lines of fixtures and is not listed here; it lives in the demo's repository at `commands/src/test/java/org/streamrune/ecommerce/commands/integration/EcommerceIntegrationEventMapperTest.java`. The integration tests this chapter names (`RabbitMqConfigTopologyIT`, `OutboxBrokerDownStartupIT`, `OutboxBrokerRestartIT` in `spring-app/src/test/java/org/streamrune/ecommerce/spring/`, and the notifications service's `AckAfterCommitIT`, which you copy with the service in Step 5) are there too.
+
 Then the two beans (imports `org.streamrune.core.outbox.OutboxEventMapper`, `org.streamrune.core.outbox.OutboxOrderingMode` and `org.streamrune.ecommerce.commands.integration.EcommerceIntegrationEventMapper`; `PostgresOutboxStore` comes with `org.streamrune.postgres.*`):
 
 ```java
@@ -1562,7 +1564,7 @@ streamrune:
     skipped-retention-max-age: 30d
 ```
 
-The publisher's connection (Step 4) reads the broker address from these `spring.rabbitmq.*` properties, and opens on the first publish, not at startup. The defaults reach a broker on `localhost`; under Docker Compose (Step 5) the backend sets `RABBITMQ_HOST` to the broker's service name.
+The publisher's connection (Step 4) reads the broker address from these `spring.rabbitmq.*` properties, and opens on the first publish, not at startup. The defaults reach a broker on `localhost`; under Docker Compose (Step 5) the backend sets `RABBITMQ_HOST` to the broker's service name. The port has no variable of its own: Spring Boot's environment binding still overrides it, so a broker on another port is `SPRING_RABBITMQ_PORT=55672 ./gradlew :spring-app:bootRun`.
 
 `streamrune.outbox.enabled=true` activates the auto-configured `OutboxPoller`. Without it the poller bean is not created and delivered entries accumulate indefinitely. `retention-max-age: 7d` tells the auto-configured `OutboxRetentionSweeper` to delete `DELIVERED` entries older than seven days, preventing unbounded table growth. `skipped-retention-max-age: 30d` keeps the audit rows of operator skips (Chapter 14) for thirty days; `FAILED` entries are never pruned — they block their aggregate until someone resolves them.
 
@@ -2150,7 +2152,13 @@ The `notifications-service` is a separate, headless application: Quarkus, with S
 
 **Why SQLite here.** The service runs as one instance and keeps only its own data: the events it received and the list it shows. Everything StreamRune stores for it — the event log, the read model and their checkpoints, and the audit of every command it runs (`audit_log`, one row per delivery, a redelivered one included) — lives in one SQLite file next to the service, with no database server to run. The e-shop is the opposite case, and it runs on PostgreSQL: it runs as more than one instance (Chapter 17), it must stay up when one of them fails, and its writes must not queue behind one write lock. A notifications service that needed any of that — a second instance (StreamRune refuses a second process on a SQLite file), other processes that read its data, or a lot more of it — would move to PostgreSQL; its code would not change, only `streamrune.backend` and the `DataSource`.
 
-This tutorial builds the e-shop on Spring Boot; the notifications service is its one Quarkus module. Copy the `notifications-service/` directory of the demo's repository into your project (its `build.gradle.kts`, `Dockerfile`, `src/main` and `src/test`), and register it as below. The rest of this step walks through what it holds. Its build file takes from your version catalog the `quarkus` plugin and the `quarkus-bom`, `rabbitmq-client`, `testcontainers-rabbitmq`, `testcontainers-junit`, `awaitility` and `assertj-core` entries, which the complete catalog of Chapter 1 has, and from your root build file the `graalJitWorkaround` list that Chapter 1's root build hands on.
+This tutorial builds the e-shop on Spring Boot; the notifications service is its one Quarkus module, and you copy it rather than type it: its main code is some 740 lines, about half of them the RabbitMQ consumer. From your project's root, with the clone of the demo's repository that Chapter 1 made beside it:
+
+```bash
+cp -R ../streamrune-ecommerce-demo/notifications-service .
+```
+
+That brings `notifications-service/build.gradle.kts`, its `Dockerfile`, and under `src/main/java/org/streamrune/ecommerce/notifications/` the domain (`NotificationCommand`, `NotificationEvent`, `NotificationState`, `NotificationDecider`), the consumer (`IntegrationEventConsumer`), the read model (`ReceivedNotification`, `ReceivedNotificationsProjection`), the two endpoints (`ReceivedResource`) and the wiring (`NotificationsWiring`); `src/main/resources/application.properties`; and the tests in `src/test`. Register the module as below. The rest of this step walks through what it holds, with excerpts of those files. Its build file takes from your version catalog the `quarkus` plugin and the `quarkus-bom`, `rabbitmq-client`, `testcontainers-rabbitmq`, `testcontainers-junit`, `awaitility` and `assertj-core` entries, which Chapter 1's catalog has, and from your root build file the `graalJitWorkaround` list that Chapter 1's root build hands on.
 
 **5a. Register the module in `settings.gradle.kts`.** Add it to the `include(...)` call alongside the other modules:
 
@@ -2196,6 +2204,40 @@ Deduplication is the decider's decision. An empty decision appends nothing, and 
         .build();
   }
 ```
+
+**How Quarkus wires the decider and the projection.** The service builds no command bus, event store or projection runner of its own: StreamRune's Quarkus integration (`streamrune-quarkus`) produces them as CDI beans, as the Spring integration does for the e-shop. What it cannot know, the service gives it as beans of its own, in `NotificationsWiring`: the SQLite `DataSource` (5e), the `EventTypeRegistry` above, the decider and the projection. The integration registers every `DeciderRegistration` bean with its command bus — the aggregate type, the command type, how to read the stream id from a command, and the decider, the four things `StreamRuneConfig` hands to `VirtualThreadCommandBus.Builder.register` in the e-shop:
+
+```java
+  @Produces
+  @Singleton
+  DeciderRegistration<NotificationCommand, NotificationState, NotificationEvent> notifications() {
+    return registration();
+  }
+
+  static DeciderRegistration<NotificationCommand, NotificationState, NotificationEvent>
+      registration() {
+    return new DeciderRegistration<>(
+        NotificationState.TYPE,
+        NotificationCommand.class,
+        command ->
+            switch (command) {
+              case RecordNotification c -> AggregateId.of(c.entryId());
+            },
+        new NotificationDecider());
+  }
+```
+
+and runs every `Projection` bean in its projection runner, on the read-model store it built for `streamrune.backend=sqlite`:
+
+```java
+  @Produces
+  @Singleton
+  ReceivedNotificationsProjection receivedNotifications(ProjectionRepository repository) {
+    return new ReceivedNotificationsProjection(repository);
+  }
+```
+
+A `ProjectionIndex` bean in the same class gives `GET /received` its newest-first index, which the integration declares at startup as Chapter 8 does for the orders. The consumer injects the integration's `CommandBus`, and the resource of `GET /received` the projection, which reads its rows; nothing else connects them.
 
 **5c. The consumer: ack after commit.** `IntegrationEventConsumer` opens its own connection when the application starts, declares the same exchange, queue and binding as the e-shop's publisher (Step 4), and consumes with manual acks and a prefetch of ten. The entry id is the AMQP `messageId`, or the `X-Outbox-Entry-Id` header when there is none; the e-shop sets both. For each delivery the append commits first, and the ack follows:
 
@@ -2409,9 +2451,17 @@ Start the full stack. Stop the `./gradlew :spring-app:bootRun` of the earlier ch
 docker compose up -d --build
 ```
 
+The containers use the tutorial's default ports, whatever you set for `bootRun`: the backend listens on 8080 inside its container and reaches the broker on 5672 and the database on 5432 by service name. If you changed `server.port` or the broker's port in `application.yml`, set them back for the container with `SERVER_PORT: 8080` and `SPRING_RABBITMQ_PORT: 5672` under the backend's `environment`, and change only the host side of a `ports` mapping (`"18080:8080"`) when a host port is taken.
+
 `docker compose ps` lists the four services of this chapter's file; wait until `postgres` and `rabbitmq` read `healthy` and the backend has started (`docker compose logs -f backend` shows `Started SpringEcommerceApplication`). The database is the one the earlier chapters filled, so `p-1`, its stock from Chapter 11 and the customer `c-1` are there.
 
-**6a. Place and confirm an order.** Confirming an order emits `OrderConfirmed`, which `EcommerceIntegrationEventMapper` includes in the outbox. Place and confirm an order:
+**6a. Place and confirm an order.** Confirming an order emits `OrderConfirmed`, which `EcommerceIntegrationEventMapper` includes in the outbox. First note what the inventory of `p-1` holds now, as an `ADMIN` (`InventoryQueryController` of Step 1):
+
+```bash
+curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/inventory/p-1
+```
+
+Then place and confirm an order:
 
 ```bash
 # Place an order of the product p-1
@@ -2424,13 +2474,13 @@ curl -s -X POST http://localhost:8080/api/orders \
 # once PaymentCaptured fires, OrderConfirmed follows automatically.
 ```
 
-Read the inventory the order reserved from, as an `ADMIN` (`InventoryQueryController` of Step 1):
+Wait a few seconds for the saga and the inventory projection, and read the inventory again:
 
 ```bash
 curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/inventory/p-1
 ```
 
-The answer is the inventory read model's row for `p-1`: `{"productId":"p-1","productName":"...","available":...,"reserved":...,"committed":...}`. The order's unit is `reserved` — held for an order that has not shipped — and it becomes `committed` when an `ADMIN` ships the order. `GET /api/products/p-1` shows the `availability` that count gives, without the count (Step 1b). The inventory answers `403` to a caller who is not an `ADMIN`; the catalogue is open.
+The answer is the inventory read model's row for `p-1`: `{"productId":"p-1","productName":"...","available":...,"reserved":...,"committed":...}`. Compared with the first read, `reserved` is one higher and `available` one lower: the order's unit is reserved — held for an order that has not shipped — and it becomes `committed` when an `ADMIN` ships the order. The absolute numbers depend on the orders of the earlier chapters, which stay reserved until they ship. `GET /api/products/p-1` shows the `availability` that count gives, without the count (Step 1b). The inventory answers `403` to a caller who is not an `ADMIN`; the catalogue is open.
 
 **6b. Check the notifications service.** Within a couple of seconds the poller claims the outbox entry and publishes it to RabbitMQ. The `notifications-service` receives it and records it in its SQLite file:
 

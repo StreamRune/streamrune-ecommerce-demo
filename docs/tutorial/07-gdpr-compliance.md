@@ -271,7 +271,7 @@ import org.streamrune.core.types.SubjectId;
  *
  * <p>Crypto-shredding (deleting the subject's encryption key) only makes the {@code @Encrypted}
  * event fields undecryptable; the {@code customers_view} row built by {@link CustomerProjection}
- * still holds the plaintext PII it captured before the forget. {@link ForgetSubjectService} invokes
+ * still holds the plaintext PII it captured before the forget. {@code ForgetSubjectService} invokes
  * this purger after the key is shredded so the row is actually removed.
  *
  * <p>The customer id is the subject id (see {@code @Encrypted(subjectId = "customerId")} on {@code
@@ -714,6 +714,14 @@ You will see the original `CustomerRegistered` ciphertext plus a new `CustomerFo
 ```json
 { "name": "[REDACTED]", "email": "[REDACTED]", "address": "[REDACTED]", "phone": "[REDACTED]" }
 ```
+
+No endpoint of this chapter returns that JSON; the Event Explorer of Chapter 15 does (`GET /api/events/customer/c-alice`). What you can check now is the read itself. The forget you sent a second time above loaded Alice's stream to decide it, the decrypt found no key, and the application logged it; find the line in the application's output (it is logged once per subject while the application runs, so sending the forget yet again adds none):
+
+```
+WARN ... CryptoShreddingModule : decrypt fell back to "[REDACTED]" for subject-hash <hash>: its key is absent — a legitimately crypto-shredded (GDPR-erased) subject, OR a key the store is missing. ...
+```
+
+The warning is expected for a subject you forgot; the rest of the message says when it would mean a failing key store instead.
 
 This is crypto-shredding: the data is erased not by deleting events, but by destroying the only key that could ever decrypt them.
 

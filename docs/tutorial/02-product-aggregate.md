@@ -193,9 +193,9 @@ The no-arg constructor is what `initialState()` will delegate to.
 
 Now we have the domain model. Let us build the `Decider` using a test-driven workflow: write a failing test, run it, implement just enough to make it pass, repeat.
 
-### Step 1 — Add the test-kit dependency
+### Step 1 — Check the test-kit dependency
 
-Open `commands/build.gradle.kts` and add the StreamRune test-kit to the test classpath:
+`commands/build.gradle.kts`, which you created in Chapter 1, already puts the StreamRune test-kit on the test classpath. Check that it reads:
 
 ```kotlin
 dependencies {
@@ -477,7 +477,7 @@ Run the full test class:
 ./gradlew :commands:test --tests "*.ProductDeciderTest"
 ```
 
-All thirteen tests should pass. Notice the `DeciderFixture` API:
+All seven tests should pass. Notice the `DeciderFixture` API:
 
 - `.given()` — no prior events; this is a brand-new aggregate.
 - `.given(event1, event2, ...)` — pre-load the aggregate with past events. `evolve` is called for each one before the command is processed.
