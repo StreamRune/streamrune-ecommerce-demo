@@ -296,6 +296,8 @@ Open `http://localhost:3000` in your browser. The Dashboard page loads with four
 
 If you are running the demo manually (not via Docker Compose), seed data is created on the first `./gradlew :spring-app:bootRun` against a database that does not hold it yet.
 
+On the database of the earlier chapters the runner may find some or all of its ids taken already — a product or customer you created by hand under the same id — and then logs `Seed data skipped` for each of them instead of `Demo data seeded (9 commands)`; the walkthrough works either way. To see the first-run seed, start from an empty database with `docker compose down -v` before `docker compose up`; that deletes the `pgdata` volume, and with it everything the earlier chapters stored.
+
 ### Step 3: Register a Customer — Observe Encrypted PII
 
 Register a new customer as an `ADMIN`. The walkthrough sends the request with `curl` and an id of its own, `cust-walkthrough`, so that the later steps can name the customer and it does not collide with the `cust-alice` seed account from `SeedDataRunner`. The **Register Customer** dialog of the Customers page sends the same request with an id it generates (`cust-` and eight hex digits, shown in the toast and in the table's ID column):
@@ -464,7 +466,14 @@ curl -s -X POST http://localhost:8080/api/orders \
   -H "X-User-Id: cust-walkthrough" \
   -d '{"orderId": "ord-2", "customerId": "cust-walkthrough", "lines": [{"productId": "prod-widget", "quantity": 1}]}'
 
-# a few seconds later, once GET /api/orders/ord-2 reads CONFIRMED
+# Wait until the order reads CONFIRMED: the saga confirms it within a second or two, and the
+# order read model, which the access rule reads too, follows within its polling interval of
+# five seconds, so this usually takes about ten seconds
+until curl -s -H "X-User-Id: cust-walkthrough" -H "X-User-Role: CUSTOMER" \
+    http://localhost:8080/api/orders/ord-2 | jq -e '.status == "CONFIRMED"' > /dev/null 2>&1; do
+  sleep 2
+done
+
 curl -s -X POST http://localhost:8080/api/orders/ord-2/cancel \
   -H "Content-Type: application/json" \
   -H "X-User-Role: CUSTOMER" \
@@ -472,17 +481,17 @@ curl -s -X POST http://localhost:8080/api/orders/ord-2/cancel \
   -d '{"reason": "changed my mind"}'
 ```
 
-The cancellation is one `OrderCancelled`, and every cancellation is undone by the order cancellation process manager (Chapter 11): it releases the stock of each line and cancels the payment, which refunds a captured payment in full. Watch both in the payment stream and in the inventory stream (the Event Explorer page shows the same streams):
+The cancellation is one `OrderCancelled`, and every cancellation is undone by the order cancellation process manager (Chapter 11): it releases the stock of each line and cancels the payment, which refunds a captured payment in full. Watch both, in the payment stream and in the inventory stream. The payment's stream is short and the stream endpoint of Chapter 15 returns it whole. The widget's inventory stream is long — the seed data, the earlier orders — and has a snapshot, after which that endpoint starts (Chapter 15, Step 5), so read the order's inventory events from the table instead:
 
 ```bash
 curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" \
   http://localhost:8080/api/events/payment/pay-ord-2 | jq '[.[].eventType]'
 # ["PaymentInitiated", "PaymentCaptured", "PaymentRefunded"]
 
-curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" \
-  http://localhost:8080/api/events/inventory/prod-widget \
-  | jq '[.[] | select(.payload.orderId == "ord-2") | .eventType]'
-# ["StockReserved", "StockReleased"]
+docker compose exec postgres psql -U postgres -d streamrune_ecommerce -tA -c \
+  "SELECT event_type FROM event_stream WHERE aggregate_type = 'inventory' AND aggregate_id = 'prod-widget' AND payload->>'orderId' = 'ord-2' ORDER BY global_offset;"
+# StockReserved
+# StockReleased
 
 curl -s -H "X-User-Id: cust-walkthrough" -H "X-User-Role: CUSTOMER" \
   http://localhost:8080/api/orders/ord-2 | jq '{status, paymentStatus, reason}'
@@ -653,7 +662,7 @@ Everything so far ran one backend. A production service runs several against one
 
 `backend-2` also gets the tracing settings of Chapter 15, `MANAGEMENT_TRACING_EXPORT_ENABLED` (`false` unless set) and the endpoint of the `jaeger` service: started with both profiles, `--profile two-backends --profile tracing`, the two backends send their spans to one Jaeger, both as the service `ecommerce-spring`. StreamRune's attributes name types and ids, never the process; what tells the backends apart is the resource attribute `service.instance.id` of Chapter 15, which Jaeger shows under each span's *Process*: the container's host name, its short id, which `docker ps` lists under `CONTAINER ID`. A saga's steps carry the id of the backend that led it when they ran, so a takeover shows as the next step under the other id; which backend leads now is the `role` in each one's `/actuator/health`.
 
-Replace `docker-compose.yml` with the demo's file, the last version of it:
+The Compose file assumes the tutorial's default ports inside the containers: each backend listens on 8080 and reaches the broker on 5672 (Chapter 13, Step 6, says what to set if you changed them). Replace `docker-compose.yml` with the demo's file, the last version of it:
 
 ```yaml
 services:
@@ -2049,7 +2058,16 @@ public class StreamRuneConfig {
 
 The interceptor sleeps on the thread that dispatches the saga's command, after the step read the saga row and before the command's transaction opens: exactly the window in which a deadline passes during a step — and in which, around a handover, the new leader's timeout runner can claim a saga whose step the old leader still has in flight. Keep the property at `0ms` anywhere but in such a run; it slows every saga down on purpose.
 
-**The script.** `scripts/two-backends-invariant.sh` drives the run against the two backends:
+**The script.** `scripts/two-backends-invariant.sh` drives the run against the two backends. It is the demo's test harness rather than application code, so you copy it, with the SQL it runs and the small wait helper it calls, from the clone of the demo's repository (Chapter 1):
+
+```bash
+mkdir -p scripts
+cp ../streamrune-ecommerce-demo/scripts/two-backends-invariant.sh \
+   ../streamrune-ecommerce-demo/scripts/wait-for-http.sh \
+   ../streamrune-ecommerce-demo/scripts/money-and-stock-invariants.sql scripts/
+```
+
+It needs `bash`, `curl` and Docker Compose, and runs from the project root. What it does:
 
 1. It waits until both answer `/actuator/health` and checks that both health answers show the saga subscription's role; without `MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS=always` it stops there and says so. Then it creates two products of its own with stock for three times as many units as there are orders.
 2. It places `ORDERS` orders (60 by default), one a second, alternating `http://localhost:8080` and `http://localhost:8091` — the `POST /api/orders` of Step 5. Every third order has two lines, one of each product, the second of two units. Right after placing it, the script starts a follow-up in the background for some of the orders: one in four is cancelled by its customer as soon as the order's read model has a row (the order answers `403` for a moment before that, and the script asks again for up to thirty seconds: when the backend that leads the projections dies, the read models pause until the survivor takes their leases); of the others, one in five is cancelled once it reads `CONFIRMED`, and one in seven is shipped by `admin-1` once it reads `CONFIRMED`, after which its customer's cancellation must answer `400`. A follow-up goes to whichever backend answers, because the leader may be dead at that moment. An order whose deadline cancelled it first needs no follow-up, and a shipment answered `400` means that happened between the read and the shipment.

@@ -1,4 +1,4 @@
-# Chapter 14: Dead Letter Queue & Subscriptions
+# Chapter 14: Dead Letters and Recovery
 
 > **What you'll learn:** What to do when a projection fails to process an event, how to configure `ProjectionErrorStrategy.DLQ` per projection inside `MultiProjectionRunner` so that failed batches are durably stored instead of halting the system, and how `DeadLetterRetryRunner` replays failed commands: on its own schedule the commands that carry an idempotency key, and the others only when an operator confirms that their effect is absent — because a replay of an unkeyed command whose caller already retried it is a second execution.
 
@@ -24,7 +24,7 @@ In this chapter you will see how to configure `ProjectionErrorStrategy.DLQ` on i
 
 A `PostgresProjectionDeadLetterStore` bean is needed only for the optional per-projection DLQ wiring in Step 4. The demo's `StreamRuneConfig` does **not** declare it — its projections keep the default `HALT` strategy — so the listings of this chapter leave it out; add it only if you follow Step 4. It uses the same `DataSource` as the event store. The `projection_dead_letters` table is part of StreamRune's `V001__streamrune_baseline.sql` — the same baseline that creates `event_stream` and `snapshot_store`, applied by the event store factory on the application's first start (`streamrune.event-store.schema.auto-initialize: true`; see Chapter 1).
 
-The bean method returns `new PostgresProjectionDeadLetterStore(ds)` for the application's `DataSource`, like the `PostgresDeadLetterQueue` of Step 2.
+Add it to `StreamRuneConfig` as a `@Bean` method `projectionDeadLetterStore(DataSource ds)` of type `PostgresProjectionDeadLetterStore` that returns `new PostgresProjectionDeadLetterStore(ds)`, like the `PostgresDeadLetterQueue` of Step 2. The class is `org.streamrune.postgres.PostgresProjectionDeadLetterStore`, which the configuration's `org.streamrune.postgres.*` import already covers.
 
 
 ### Step 2: Create the `PostgresDeadLetterQueue` Bean
@@ -396,7 +396,7 @@ public class InventoryCommandController {
 }
 ```
 
-A key that is blank, that is longer than 512 characters together with the caller's id (the scoped key is `<userId>|<key>`), or that holds a control character is refused with `400`, and so is a key presented again for another product: the bus never hands one stream's result to another. Try it — the second request answers `200` and leaves the stock of `p-1` as the first one set it (`curl http://localhost:8080/api/products/p-1` shows `available` five above where it was):
+A key that is blank, that is longer than 512 characters together with the caller's id (the scoped key is `<userId>|<key>`), or that holds a control character is refused with `400`, and so is a key presented again for another product: the bus never hands one stream's result to another. Try it — the second request answers `200` and leaves the stock of `p-1` as the first one set it. The product's own view shows only its `availability`, not the count; the count is the inventory's, which an `ADMIN` reads (Chapter 13). Read it before the two requests and again about five seconds after them, once the inventory projection has polled: `available` is five higher, not ten:
 
 ```bash
 # One key for one intended change, this restock of five: mint it once, and send the request again
@@ -407,6 +407,7 @@ for i in 1 2; do
     -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" -H "Idempotency-Key: $KEY" \
     -H "Content-Type: application/json" -d '{"quantityChange": 5, "reason": "restock"}'
 done
+curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/inventory/p-1
 ```
 
 **One key per intended change.** The key belongs to the change you mean, not to a request: the block mints `KEY` once for the restock of five, and every request of that restock carries it. A request that fails is sent again with the same key. A new key would be a new restock.
@@ -772,7 +773,15 @@ VirtualThreadCommandBus.builder()
 
 The Spring app builds its command bus itself, so the names go to that builder; in the Quarkus and Micronaut apps the framework builds the bus, and a `CommandNames` bean is what it takes. Renaming or moving `OrderFulfillmentSaga` or `OrderFulfillmentState` changes nothing stored: the saga's name is what `sagaType()` returns, not a class name. Changing a name itself — a command's or the saga's — while rows are stored under it takes more than one release, and the framework's guide page [Event, command and saga names](https://github.com/StreamRune/streamrune/blob/main/docs/guide/advanced/type-names.md) gives the steps: an alias for a command name, a drain and a switch for a saga's.
 
-**A test holds the names.** Each of the three apps compares every name it writes with `src/test/resources/stored-names.txt`, a file the repository commits, through the test kit's `StoredNamesAssertion`. The command names are read from the command bus the application builds, with whatever names it is given: `StoredNamesTest` builds the Spring app's bus through `StreamRuneConfig.commandBus(...)`, and `StoredCommandNamesIT` takes the bus the framework builds in the running Quarkus or Micronaut app, a `CommandNames` bean included. The event, state and saga names come from the event type registry and the saga (`StoredNamesTest`). The notifications service pins its own names the same way (`StoredNamesIT`):
+**A test holds the names.** Each of the three apps compares every name it writes with `src/test/resources/stored-names.txt`, a file the repository commits, through the test kit's `StoredNamesAssertion` (in `streamrune-test`, which `spring-app`'s test classpath has from Chapter 1). The test and the file are in the demo's repository, not in the listings: the test builds the configuration's command bus with mocked stores, and its parameters change with every chapter. Read them at `spring-app/src/test/java/org/streamrune/ecommerce/spring/config/StoredNamesTest.java` and `spring-app/src/test/resources/stored-names.txt`. The core of such a test is one assertion:
+
+```java
+StoredNamesAssertion.of(Path.of("src/test/resources/stored-names.txt"))
+    .commands(commandBus.commandTypes())
+    .events(eventTypeRegistry)
+    .sagas(List.of(new OrderFulfillmentSaga()))
+    .assertMatches();
+``` The command names are read from the command bus the application builds, with whatever names it is given: `StoredNamesTest` builds the Spring app's bus through `StreamRuneConfig.commandBus(...)`, and `StoredCommandNamesIT` takes the bus the framework builds in the running Quarkus or Micronaut app, a `CommandNames` bean included. The event, state and saga names come from the event type registry and the saga (`StoredNamesTest`). The notifications service pins its own names the same way (`StoredNamesIT`). The file holds one name per line with its kind in front, `command`, `event`, `state` or `saga`; lines starting with `#` are comments. An excerpt (the demo's file has 56 lines):
 
 ```text
 command AdjustInventory
@@ -785,7 +794,7 @@ state CustomerState
 saga order-fulfillment
 ```
 
-A rename without a pin fails it, and its message gives the line that keeps the stored name. A new command, event or saga fails it as well, until its line is added: a name enters the file when it is first written.
+A rename without a pin fails it, and its message gives the line that keeps the stored name. A new command, event or saga fails it as well, until its line is added: a name enters the file when it is first written. To write the file for your own project, start with an empty one: the first run fails and names every missing line, or `StoredNamesAssertion.render()` gives the whole file for the registries as they are.
 
 **The framework checks the saga's name at startup too.** The Spring, Quarkus and Micronaut integrations refuse to start an application while the saga store holds sagas that have not ended, or saga dead letters, under a name no saga runner of the application drives — the rows a renamed `sagaType()` would strand — unless another process holds that saga's lease live or `streamrune.saga.other-service-types` lists the name as one another service drives. The `relay.saga-types` block of the health component (Chapter 15) turns `DEGRADED` and names such a saga when the process that drove it stops.
 
@@ -1316,6 +1325,50 @@ Without `force` the endpoint refuses exactly what the schedule leaves alone, so 
 
 **The decision is audited before it is acted on.** `auditOperatorDecision` writes the decision into Chapter 10's `audit_log` (beside the command's own rows, shown by `GET /api/audit/commands`): command type `DLQ_FORCED_REPLAY` or `DLQ_DISCARDED`, the entry's command id and stream, and the operator. Both endpoints look the entry up first — that answers the `404` and supplies the stream — then write the row, and only then replay or discard. A row that cannot be written throws, so nothing is replayed or removed without its record; written afterwards, a crash or an audit store that is down for a moment would leave a second execution that names nobody. The row records the request, not its result: a forced replay that fails leaves the entry listed with one more attempt, and one that succeeds shows as the replayed command's own audit row. A `?force=true` for an entry the runner would have replayed anyway (a keyed, fresh one) is recorded too, because the operator asked for it. `DeadLetterReplayPolicyIT` makes the audit store refuse the row and checks that the entry is then neither replayed nor discarded.
 
+**Try it: make a command fail.** A healthy application dead-letters nothing, so make the event store refuse one kind of event for a while, as the repository's `DeadLetterReplayPolicyIT` does: a trigger on `event_stream` that raises for every `InventoryAdjusted` of `p-1`:
+
+```bash
+docker compose exec -T postgres psql -U postgres -d streamrune_ecommerce <<'SQL'
+CREATE OR REPLACE FUNCTION tutorial_refuse_adjust() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.aggregate_id = 'p-1' AND NEW.event_type = 'InventoryAdjusted' THEN
+    RAISE EXCEPTION 'tutorial: adjustments of p-1 are refused';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER tutorial_refuse_adjust BEFORE INSERT ON event_stream
+  FOR EACH ROW EXECUTE FUNCTION tutorial_refuse_adjust();
+SQL
+```
+
+Send one keyed and one unkeyed adjustment, and list the queue:
+
+```bash
+KEY=$(uuidgen)
+curl -i -X POST http://localhost:8080/api/inventory/p-1/adjust \
+  -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" -H "Idempotency-Key: $KEY" \
+  -H "Content-Type: application/json" -d '{"quantityChange": 3, "reason": "recount"}'
+# HTTP/1.1 503, Retry-After: 60, {"reason":"QUEUED_FOR_REPLAY","commandId":"...",...}
+
+curl -i -X POST http://localhost:8080/api/inventory/p-1/adjust \
+  -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" \
+  -H "Content-Type: application/json" -d '{"quantityChange": 2, "reason": "recount"}'
+# HTTP/1.1 500, {"reason":"AWAITING_OPERATOR","commandId":"...",...}
+
+curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/admin/dead-letters | jq .
+```
+
+The listing holds the two entries, with the `commandId`s of the two answers. Sending the keyed request again with the same `KEY` adds no entry. While the trigger is in place a replay fails as the commands did, so drop it first:
+
+```bash
+docker compose exec -T postgres psql -U postgres -d streamrune_ecommerce \
+  -c "DROP TRIGGER tutorial_refuse_adjust ON event_stream; DROP FUNCTION tutorial_refuse_adjust();"
+```
+
+Now the keyed entry is replayed by the retry runner on its next poll (within about a minute), or at once by a plain `retry` of its `commandId`, which answers `REPLAYED`. The unkeyed one waits for you: a plain `retry` answers `409` (`NOT_DEDUPLICATED`), and the two ways out are below, with the unkeyed entry's `commandId` in place of `<commandId>`. Both leave a `DLQ_FORCED_REPLAY` or `DLQ_DISCARDED` row in `GET /api/audit/commands`.
+
+**Failures count on the command-bus breaker.** A replay goes through the command bus, so its failures count like any other command's. The two failed sends count two; one more failure opens the breaker of Chapter 12 (three failures) — a `retry` you send while the trigger is still in place, or the runner's own replay of the keyed entry if its poll comes first. Then every command, a replay included, is refused for 30 seconds — a send answers `503 CIRCUIT_BREAKER_OPEN` and leaves no entry, and a `retry` answers `500` (`FAILED`) and counts one more attempt, although the cause is gone. Read `GET /api/admin/circuit-breaker` before you retry, and wait until `state` reads `CLOSED`.
+
 ```bash
 # An unkeyed entry: 409 and the reason
 curl -s -X POST -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" \
@@ -1337,12 +1390,12 @@ The `/outbox` endpoint lists `PENDING` entries with `outboxStore.findByStatus(Ou
 
 **Every route of the controller but `/health` asks for an `ADMIN`.** `requireAdmin()` is the helper Chapter 12 gave the controller: it calls `OwnerOrAdminAccess.requireAdmin` (Chapter 9), which wants an identity and the `ADMIN` role — the `role` entry of the request context's baggage, the same entry `HeaderUserRoleResolver` reads, copied by the framework filter from `X-User-Role` — and answers `403` otherwise, also to `X-User-Role: ADMIN` without `X-User-Id`. It guards the operations — `dead-letters/{id}/retry`, `DELETE dead-letters/{id}`, the three saga recovery operations (`saga-dead-letters/replay`, `saga-dead-letters/replay-all`, `sagas/faulted/resume`), `DELETE saga-dead-letters`, `payment-failure/toggle`, `payment-outage/toggle` and the two new outbox operations — and the listings too: a dead-lettered command and an outbox entry carry the payload of somebody's command or event, and the saga listings name other people's orders. One route outside this controller flips the same switch as `payment-failure/toggle`: `SagaController`'s `POST /api/saga/fulfillments/{id}/inject-failure` shorthand (Chapter 11) calls `requireAdmin` too, so the payment-failure flag cannot be flipped without the role through either route. This is the same demo shortcut Chapter 9 is honest about: the role is whatever the client claims, so the check is a stand-in for the gateway that would authenticate the caller in a real deployment — without it the chapter would teach an admin surface that lets anyone read or drop a message. The frontend already sends `X-User-Role` on every call, so the Admin page keeps working when you pick the ADMIN persona.
 
-Try it (the ids come from the `failed` listing):
+Try it (the ids come from the `failed` listing). On a healthy application the listing is `[]`: an entry becomes `FAILED` only after the broker refused it on every attempt of the retry ladder, ten by default (Chapter 13, *When delivery fails*), and the demo's broker accepts every message, so the tutorial has no command that produces one. With an id that has no entry both operations answer `200 {"outcome":"NOT_FOUND"}`, not a `404` as the dead-letter `retry` does: the outcome is the replayer's answer, which the endpoint returns as it is. `reason` is required: an empty one is a `400`.
 
 ```bash
 curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" "http://localhost:8080/api/admin/outbox/failed" | jq .
 curl -s -X POST -H "X-User-Id: ops-1" -H "X-User-Role: ADMIN" -H "Content-Type: application/json" \
-  -d '{"reason":"the consumer's schema rejected the payload"}' \
+  -d '{"reason":"the consumer schema rejected the payload"}' \
   "http://localhost:8080/api/admin/outbox/failed/<entry-id>/skip"
 # {"outcome":"SKIPPED"}
 ```
@@ -2341,7 +2394,7 @@ There is deliberately no polling runner behind this bean — poison failures are
 | `POST` | `/api/admin/sagas/faulted/resume?sagaId=…` | Resumes a compensation faulted without an entry, through `resumeFaulted`. Returns `{"outcome": "..."}`. |
 | `DELETE` | `/api/admin/saga-dead-letters?sagaId=…&eventOffset=…` | Discards a quarantined entry without replaying it, through `SagaDeadLetterReplayer.discard`. `sagaId` is omitted for an entry whose saga could never be identified. Returns `{"discarded": true/false}`. |
 
-The three `POST` operations also take `force=true` (below). The four mutating endpoints carry the ADMIN role header from Step 5. With the state the earlier chapters left — `fulfillment-o-100` completed, `fulfillment-o-101` failed, nothing quarantined — each call finds nothing to do, and answers so; the comment after it says what a saga in the situation it is made for answers:
+The three `POST` operations also take `force=true` (below). The four mutating endpoints carry the ADMIN role header from Step 5. With the state the earlier chapters left — any saga id answers as below when nothing of it is quarantined; `fulfillment-o-100` completed, `fulfillment-o-101` failed, nothing quarantined — each call finds nothing to do, and answers so; the comment after it says what a saga in the situation it is made for answers:
 
 ```bash
 # List quarantined saga dead-letters
@@ -2441,7 +2494,9 @@ LIMIT 5;
  orders          | 42          | 43        | java.lang.RuntimeException | Simulated failure          | 2026-04-25 09:14:22.134
 ```
 
-The projection runner is still alive — it logged the failure, persisted the entry, and continued polling. Its checkpoint has moved past the failed batch, so removing the artificial failure and restarting the application does not re-read it. Applying the range after the fix is a replay through `ProjectionDeadLetterReplayer`:
+The range is that of the whole batch the runner had read in one poll — the order's events and the saga's, payment and inventory events stored with them — so it is usually wider than the one failing event, and the offsets are those of your database.
+
+The projection runner is still alive — it logged the failure, persisted the entry, and continued polling. Its checkpoint has moved past the failed batch, so removing the artificial failure and restarting the application does not re-read it. Applying the range after the fix is a replay through `ProjectionDeadLetterReplayer`. The names below are the beans the `projectionRunner` bean method receives (Step 4): the `EventStore eventStore`, the `PostgresProjectionDeadLetterStore projectionDlq` of Step 1, the `ReadModelStore readModelStore` (the `streamRuneDefaultReadModelStore` qualifier), the `OrderProjection orderProjection` and the `CacheInvalidator cacheInvalidator`. Inject them into the class that calls the replayer — an admin endpoint of your own, like the one Step 6 sketches — and import `org.streamrune.runtime.CacheAwareProjection` and `org.streamrune.core.projection.ReadModelStore` there besides the three types below:
 
 ```java
 import org.streamrune.core.projection.ProjectionDeliveryMode;

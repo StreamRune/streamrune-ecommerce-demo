@@ -1312,7 +1312,10 @@ public class OrderProjection extends BaseProjection {
                       e.orderId(),
                       e.customerId(),
                       e.lines().stream()
-                          .map(l -> new OrderView.OrderLineView(l.productId(), l.quantity(), l.unitPrice()))
+                          .map(
+                              l ->
+                                  new OrderView.OrderLineView(
+                                      l.productId(), l.quantity(), l.unitPrice()))
                           .toList(),
                       e.total(),
                       OrderStatus.CREATED,
@@ -1340,8 +1343,13 @@ public class OrderProjection extends BaseProjection {
                 save(
                     id,
                     new OrderView(
-                        existing.orderId(), existing.customerId(), existing.lines(),
-                        existing.total(), status, existing.createdAt(), timestamp)));
+                        existing.orderId(),
+                        existing.customerId(),
+                        existing.lines(),
+                        existing.total(),
+                        status,
+                        existing.createdAt(),
+                        timestamp)));
   }
 
   public OrderView get(String orderId) {

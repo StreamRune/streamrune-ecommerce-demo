@@ -306,7 +306,7 @@ All projections use explicit lowercase names to keep naming consistent and avoid
 
 ## Tutorial
 
-A step-by-step tutorial (17 chapters) is in `docs/tutorial/`. It builds this application from scratch, covering every StreamRune feature.
+A step-by-step tutorial (17 chapters) is in `docs/tutorial/`. It builds the Spring Boot application from scratch, covering every StreamRune feature. Three parts are copied from this repository rather than typed: the notifications service (Chapter 13), the frontend (Chapter 16) and the two-backends script with its SQL checks (Chapter 17); [Chapter 1](docs/tutorial/01-project-setup.md#what-you-write-and-what-you-copy) says how.
 
 ## GraalVM Native Image
 

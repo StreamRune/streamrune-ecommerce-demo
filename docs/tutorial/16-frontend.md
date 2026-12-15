@@ -1,6 +1,6 @@
 # Chapter 16: The Frontend
 
-> **What you'll learn:** How the ecommerce demo's Next.js 16 frontend is structured, the four architectural patterns that connect it to the backend (API layer, SSE provider, role provider, permission gate), how each of the eight pages surfaces the backend capabilities you built in earlier chapters, and what "real-time UI" looks like when SSE events automatically invalidate TanStack Query caches.
+> **What you'll learn:** How the ecommerce demo's Next.js 16 frontend is structured, the four architectural patterns that connect it to the backend (API layer, SSE provider, role provider, permission gate), how each of the ten pages surfaces the backend capabilities you built in earlier chapters, and what "real-time UI" looks like when SSE events automatically invalidate TanStack Query caches.
 
 ---
 
@@ -29,7 +29,13 @@ The technology choices are minimal on purpose. The stack is Next.js (16.4), Reac
 
 ## Setup
 
-The frontend is the demo's own: copy the demo's `frontend/` directory into the root of your project (beside `spring-app/`). Make sure the backend is running on `http://localhost:8080`, then start the frontend:
+The frontend is the demo's own, and you copy it rather than build it (Chapter 1, *What you write and what you copy*). From your project's root, with the clone of the demo's repository beside it:
+
+```bash
+cp -R ../streamrune-ecommerce-demo/frontend .
+```
+
+The directory holds the Next.js app (`src/`), its `package.json` and lock file, the `Dockerfile` and the Playwright tests (`tests/`). Running it outside Docker needs Node.js 26 with npm, the version its `Dockerfile` and the repository's CI use; the Compose stack below builds it in a `node:26-alpine` image and needs no Node.js on your machine. Make sure the backend is running on `http://localhost:8080`, then start the frontend:
 
 ```bash
 cd frontend
@@ -37,6 +43,8 @@ npm install
 npm run dev
 # Open http://localhost:3000
 ```
+
+The rest of the tutorial works from `curl` without the frontend; only the browser steps of Chapter 17 need it. The Compose file below builds it, though, so `docker compose up` needs the `frontend/` directory in place; without it, start the services you need by name (`docker compose up -d postgres rabbitmq backend notifications-service`).
 
 The frontend also joins the Compose stack, for the full run of Chapter 17. `frontend/Dockerfile` builds it, with the backend's address baked in at build time (`NEXT_PUBLIC_API_URL`). Replace `docker-compose.yml` with the stack of this chapter:
 
@@ -228,7 +236,7 @@ A whole page that a role may not read uses the gate's sibling, `AccessRestricted
 
 ---
 
-## Guided Tour of the Eight Pages
+## Guided Tour of the Ten Pages
 
 ### Dashboard
 

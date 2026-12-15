@@ -347,6 +347,8 @@ The zero-argument constructor satisfies `AggregateState`; StreamRune calls it wh
 
 ## Step by Step
 
+> **Tests this chapter names but does not list.** The chapter lists the decider tests and the saga test; the tests of the projection, the gateway, the process managers and the running app are named where they pin a behaviour, and live in the demo's repository (your clone of Chapter 1), where you can read them: `projections/src/test/java/org/streamrune/ecommerce/projections/OrderProjectionPaymentStatusTest.java`, `commands/src/test/java/org/streamrune/ecommerce/commands/order/OrderCancellationProcessManagerTest.java` and `OrderShipmentProcessManagerTest.java` beside it, and in `spring-app/src/test/java/org/streamrune/ecommerce/spring/`: `config/PaymentGatewaySimulatorTest.java`, `config/PaymentProcessManagerTest.java`, `controller/PaymentCaptureRetryIT.java`, `controller/FulfillmentSagaRoutingIT.java` and `controller/SagaDeadlineUndoE2EIT.java` (the `…IT` classes run the app against PostgreSQL in Testcontainers). The steps of the chapter do not depend on them.
+
 ### Step 1 — Test and implement PaymentDecider
 
 Start with the test. Create `commands/src/test/java/org/streamrune/ecommerce/commands/payment/PaymentDeciderTest.java`:
@@ -537,7 +539,7 @@ class PaymentDeciderTest {
 }
 ```
 
-Run the tests — they will fail. Now write the implementation. Create `commands/src/main/java/org/streamrune/ecommerce/commands/payment/PaymentDecider.java`:
+The test does not compile yet: `PaymentDecider`, and the `LATE_CAPTURE_REASON` constant it reads, do not exist. Write the implementation now. Create `commands/src/main/java/org/streamrune/ecommerce/commands/payment/PaymentDecider.java`:
 
 ```java
 package org.streamrune.ecommerce.commands.payment;
@@ -1211,7 +1213,7 @@ class InventoryDeciderTest {
 }
 ```
 
-Run the tests. They will all fail because `InventoryDecider` does not exist yet. That is expected.
+The test class does not compile yet, because `InventoryDecider` does not exist. That is expected.
 
 Then the decider.
 
@@ -1405,7 +1407,7 @@ Run the tests. They should all pass.
 
 ### Step 1c — Receive stock: InventoryCommandController
 
-Create `spring-app/src/main/java/org/streamrune/ecommerce/spring/controller/InventoryCommandController.java`. This is the REST entry point for the two inventory commands that operators trigger directly — receiving a new shipment and adjusting the units on hand. Stock reservations and releases are driven by the saga, not by direct HTTP calls. Both routes ask `ProductCatalog` (Chapter 8) first, so stock is never received or adjusted for a product nobody created. The controller takes the catalogue as a bean; Step 7 registers it in `StreamRuneConfig`.
+Create `spring-app/src/main/java/org/streamrune/ecommerce/spring/controller/InventoryCommandController.java`. This is the REST entry point for the two inventory commands that operators trigger directly — receiving a new shipment and adjusting the units on hand. Stock reservations and releases are driven by the saga, not by direct HTTP calls. Both routes ask `ProductCatalog` (Chapter 8) first, so stock is never received or adjusted for a product nobody created. The controller takes the catalogue as a bean: the `productCatalog` bean of Chapter 8, which `StreamRuneConfig` already declares, so Step 6 adds nothing for it.
 
 ```java
 package org.streamrune.ecommerce.spring.controller;
@@ -3077,7 +3079,7 @@ Two test scenarios are worth highlighting, plus the regression tests for the can
 
 ### Step 5 — PaymentGatewaySimulator
 
-The demo uses a simple simulator rather than a real payment gateway. It has two switches, which REST calls flip: one makes the gateway decline every payment, so you can watch the failure and compensation path, and the other makes it answer no call at all, an outage. Create `spring-app/src/main/java/org/streamrune/ecommerce/spring/config/PaymentGatewaySimulator.java`:
+The demo uses a simple simulator rather than a real payment gateway. It has two switches, which REST calls flip: one makes the gateway decline every payment, so you can watch the failure and compensation path, and the other makes it answer no call at all, an outage. Step 8 of this chapter gives the decline switch its route; the outage switch gets its route in Chapter 12, whose Step 5 exercises the outage behaviour Step 5b describes. Create `spring-app/src/main/java/org/streamrune/ecommerce/spring/config/PaymentGatewaySimulator.java`:
 
 ```java
 package org.streamrune.ecommerce.spring.config;
@@ -3726,6 +3728,8 @@ A shipped order is never cancelled (the order decider refuses it), so its reserv
 ### Step 6 — Wire everything into StreamRuneConfig
 
 Open `spring-app/src/main/java/org/streamrune/ecommerce/spring/config/StreamRuneConfig.java` and add the saga beans and the Payment aggregate registration.
+
+> **The closing listing is the reference.** The fragments below explain each bean in turn, but they do not show every place a line goes: the `registerSealed`/`registerState` calls of the payment and inventory types, the parameters a bean method gains, the imports. The whole class at the end of this step is a superset of your Chapter 10 class; paste it, and read the fragments for what each part does.
 
 **PostgresSagaStore bean** — persists saga state to the `saga_state` table:
 
@@ -4930,7 +4934,7 @@ Start the application:
 ./gradlew :spring-app:bootRun
 ```
 
-The saga subscription reads the event store from its first event, so the orders of Chapters 8 to 10 get a fulfillment saga as well when the application starts. No stock has arrived for any product yet, so their reservations are refused and their sagas cancel them: those orders end `CANCELLED` with the reason `Insufficient stock for <product>: requested <n>`, and the order cancellation process manager refunds their payments. The saga reserves the stock of every line, so receive a shipment of `p-1` before the next order, as an `ADMIN` (Step 1c):
+The saga subscription reads the event store from its first event, so the orders of Chapters 8 to 10 get a fulfillment saga as well when the application starts. No stock has arrived for any product yet, so their reservations are refused and their sagas cancel them: those orders end `CANCELLED` with the reason `Insufficient stock for <product>: requested <n>`, and the order cancellation process manager refunds their payments. Their sagas end `FAILED`, or `COMPENSATED` for an order an earlier chapter had already cancelled or confirmed. If you forgot a customer in Chapter 7 or 9, the new subscriptions read that customer's events too and log `WARN ... CryptoShreddingModule : decrypt fell back to "[REDACTED]" ...` once per forgotten customer: the erased data reads as erased, which is not an error. The saga reserves the stock of every line, so receive a shipment of `p-1` before the next order, as an `ADMIN` (Step 1c):
 
 ```bash
 curl -i -X POST http://localhost:8080/api/inventory/p-1/receive \
@@ -5027,7 +5031,7 @@ The demo includes a `SagaController` (`spring-app/src/main/java/org/streamrune/e
 - For a moment after `POST /api/orders` the order has no row yet (the projection's polling interval, Chapter 9), and its own customer is answered `403` for the saga exactly as for the order. The saga appears for them when the order does.
 - `404` is an answer for the two callers who may know: an `ADMIN`, and the order's customer when the order has its row and the saga's row is not written yet.
 
-The rule goes where the order's rule lives: `OwnerOrAdminQueries` (Chapter 9) gets `requireFulfillmentAccess` for one saga, `fulfillments` for the list, and the helper that reads the order id out of a saga id. Replace the class:
+The rule goes where the order's rule lives: `OwnerOrAdminQueries` (Chapter 9) gets `requireFulfillmentAccess` for one saga, `fulfillments` for the list, and the helper that reads the order id out of a saga id; the rest of the class is that of Chapter 9. Replace `projections/src/main/java/org/streamrune/ecommerce/projections/access/OwnerOrAdminQueries.java`:
 
 ```java
 package org.streamrune.ecommerce.projections.access;
@@ -5626,6 +5630,8 @@ This chapter introduced six collaborating types from the saga subsystem:
 ---
 
 ## Reliability under failure
+
+> **Background, no steps.** The runnable part of the chapter ends with Step 8. This section explains how the saga stays correct when things fail, including the Quarkus and Micronaut variants and the tests that pin it; you need none of it to continue.
 
 Everything above gets an order from `OrderPlaced` to `COMPLETED` on the happy path. Four properties, all wired in Step 6, keep the saga correct when things go wrong — a fuller treatment lives in the framework's `CHANGELOG.md` under **Sagas** and **Guarantees**; this section covers only what the demo exercises.
 

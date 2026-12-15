@@ -715,6 +715,14 @@ You will see the original `CustomerRegistered` ciphertext plus a new `CustomerFo
 { "name": "[REDACTED]", "email": "[REDACTED]", "address": "[REDACTED]", "phone": "[REDACTED]" }
 ```
 
+No endpoint of this chapter returns that JSON; the Event Explorer of Chapter 15 does (`GET /api/events/customer/c-alice`). What you can check now is the read itself. Send the forget for `c-alice` once more: the command bus loads Alice's stream to decide it, the decrypt finds no key, and the application log shows one line per subject while the application runs:
+
+```
+WARN ... CryptoShreddingModule : decrypt fell back to "[REDACTED]" for subject-hash <hash>: its key is absent — a legitimately crypto-shredded (GDPR-erased) subject, OR a key the store is missing. ...
+```
+
+The warning is expected for a subject you forgot; the rest of the message says when it would mean a failing key store instead.
+
 This is crypto-shredding: the data is erased not by deleting events, but by destroying the only key that could ever decrypt them.
 
 **Request a data export:**

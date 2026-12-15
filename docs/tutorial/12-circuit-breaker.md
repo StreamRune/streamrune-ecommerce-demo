@@ -1223,7 +1223,7 @@ The `PaymentProcessManager` bean (Chapter 11, Step 6) takes this breaker as a co
 
 ### Step 4: Add Admin Endpoints
 
-Create `spring/controller/AdminController.java`. It exposes six endpoints useful during development and operations. In later chapters this same controller gains dead-letter and outbox endpoints (and the matching `DeadLetterQueue` / `OutboxStore` constructor arguments), so the version below is intentionally a chapter-12 subset — don't copy the full controller from the finished demo yet, or you will reference beans that don't exist until Chapters 13 and 14.
+Create `spring-app/src/main/java/org/streamrune/ecommerce/spring/controller/AdminController.java`. It exposes six endpoints useful during development and operations. In later chapters this same controller gains dead-letter and outbox endpoints (and the matching `DeadLetterQueue` / `OutboxStore` constructor arguments), so the version below is intentionally a chapter-12 subset — don't copy the full controller from the finished demo yet, or you will reference beans that don't exist until Chapters 13 and 14.
 
 ```java
 package org.streamrune.ecommerce.spring.controller;
@@ -1314,12 +1314,20 @@ The `/circuit-breaker` endpoint reports **both** breakers. `circuitBreaker.circu
 
 ### Step 5: Trip the Gateway Breaker
 
-Start the application and confirm both circuits start closed:
+Start the application and confirm both circuits start closed, and both gateway switches off. The answers are JSON objects whose key order is not fixed; `jq -cS .` prints them sorted, as below:
 
 ```bash
-curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/admin/circuit-breaker
-# {"state":"CLOSED","paymentGateway":"CLOSED"}
+curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/admin/circuit-breaker | jq -cS .
+# {"paymentGateway":"CLOSED","state":"CLOSED"}
+
+curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/admin/payment-failure
+# {"failureInjected":false}
+
+curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/admin/payment-outage
+# {"outage":false}
 ```
+
+The switches live in the application's memory, so a restart turns both off; a toggle flips whatever state the switch is in, so check them before you run this step a second time. The orders below need unused ids and stock of `p-1` (Chapter 11, Step 7, received 50 units): on a second run pick other ids, such as `cb-decline-2` and `cb-4` to `cb-6`, and receive more stock if the earlier runs used it up.
 
 A decline does not open the gateway breaker: it is an answer. Turn on payment failure and place an order — the gateway declines its payment, the manager dispatches `FailPayment`, the saga cancels the order and lands in `FAILED`, and `paymentGateway` stays `CLOSED`. Switch it off again:
 
@@ -1351,8 +1359,8 @@ for i in 1 2 3; do
     -d "{\"orderId\":\"cb-$i\",\"customerId\":\"c-1\",\"lines\":[{\"productId\":\"p-1\",\"quantity\":1}]}"
 done
 
-curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/admin/circuit-breaker
-# {"state":"CLOSED","paymentGateway":"OPEN"}
+curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/admin/circuit-breaker | jq -cS .
+# {"paymentGateway":"OPEN","state":"CLOSED"}
 ```
 
 Nothing has decided the payments: their sagas wait for them, the orders are neither confirmed nor cancelled, and the subscription logs every delivery without an answer at `ERROR`:
@@ -1370,11 +1378,66 @@ curl -s -X POST -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost
 
 curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/saga/fulfillments/fulfillment-cb-1 | jq .fulfillmentStatus
 # "COMPLETED"
+
+curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" http://localhost:8080/api/orders/cb-1 | jq .status
+# "CONFIRMED"
 ```
+
+In our runs the probe came about 30 seconds after the outage was switched off; the minute and a half is the bound.
 
 **How long a longer outage takes to recover.** While the gateway answers nothing, the payment process manager's subscription goes no further than the first `PaymentInitiated` without an answer: every event behind it waits, the payments of the other orders and every refund, so no payment is captured or refunded until the gateway answers again, and the sagas of the orders placed meanwhile wait in `AWAITING_PAYMENT`. Each delivery without an answer doubles the subscription's wait before the next one, up to a minute (each wait is drawn between half of it and all of it), so once the outage has lasted a few minutes the subscription tries again only about once a minute. The breaker's 30-second cooldown has long run out by the time the gateway is back, so the next delivery is the probe: the payments resume within a minute of the end of the outage, the wait the subscription has left, and the backlog then drains in the order of the events — every payment captured, every waiting saga carried on, every refund made. Nothing is lost or decided twice; the cost is that minute, and the sagas the outage held. Keep the saga's deadline (`app.saga.fulfillment-timeout`, fifteen minutes) above the longest gateway outage the shop should ride out, plus that minute: an outage that outlasts it cancels the orders that waited, as above.
 
 Note that the command-bus breaker (`state`) stays `CLOSED` throughout — exactly as Step 3 predicted. A gateway call is no command: a call without an answer dispatches nothing, and a decline becomes a successful `FailPayment`/`CancelOrder`, so only the dedicated gateway breaker reacts.
+
+**Try it: open the command-bus breaker and see the `503`.** The command-bus breaker opens on commands that fail, and a command fails when its events cannot be stored. Make the event store refuse every price change of `p-1` with a trigger on `event_stream` (the repository's `CommandRefusalStatusIT` forces the refusals of Step 2b the same way):
+
+```bash
+docker compose exec -T postgres psql -U postgres -d streamrune_ecommerce <<'SQL'
+CREATE OR REPLACE FUNCTION tutorial_refuse_price() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.aggregate_id = 'p-1' AND NEW.event_type = 'PriceUpdated' THEN
+    RAISE EXCEPTION 'tutorial: price changes of p-1 are refused';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER tutorial_refuse_price BEFORE INSERT ON event_stream
+  FOR EACH ROW EXECUTE FUNCTION tutorial_refuse_price();
+SQL
+```
+
+Change the price four times and print each status. The first three changes fail in the event store (`500`), the breaker counts them and opens (three failures in a row), and the fourth is refused before anything runs. A command that succeeds in between — a saga's, if an order is still in flight — starts the count again, and you see one more `500` first:
+
+```bash
+for i in 1 2 3 4; do
+  curl -s -o /dev/null -w '%{http_code}\n' -X PUT http://localhost:8080/api/products/p-1/price \
+    -H 'Content-Type: application/json' -H 'X-User-Id: admin-1' -H 'X-User-Role: ADMIN' \
+    -d '{"price": 30.00}'
+done
+# 500
+# 500
+# 500
+# 503
+
+curl -i -X PUT http://localhost:8080/api/products/p-1/price \
+  -H 'Content-Type: application/json' -H 'X-User-Id: admin-1' -H 'X-User-Role: ADMIN' \
+  -d '{"price": 30.00}'
+# HTTP/1.1 503
+# Retry-After: 5
+# ...
+# {"reason":"CIRCUIT_BREAKER_OPEN","message":"The command bus refuses commands while its circuit breaker is open."}
+```
+
+`GET /api/admin/circuit-breaker` now reads `"state":"OPEN"`. The breaker is the bus's, not the product's: while it is open every command is refused, an order as much as a price change. Drop the trigger, wait the 30-second cooldown, and the next command is the probe that closes it:
+
+```bash
+docker compose exec -T postgres psql -U postgres -d streamrune_ecommerce \
+  -c "DROP TRIGGER tutorial_refuse_price ON event_stream; DROP FUNCTION tutorial_refuse_price();"
+sleep 30
+curl -s -o /dev/null -w '%{http_code}\n' -X PUT http://localhost:8080/api/products/p-1/price \
+  -H 'Content-Type: application/json' -H 'X-User-Id: admin-1' -H 'X-User-Role: ADMIN' \
+  -d '{"price": 30.00}'
+# 200
+```
 
 ### Step 6: Walk the Full Lifecycle with a Test
 

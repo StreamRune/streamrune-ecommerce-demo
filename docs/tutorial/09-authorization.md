@@ -5,7 +5,7 @@
 > - How `AnnotationAuthorizationInterceptor` enforces those annotations before a command reaches the decider
 > - How `UserRoleResolver` bridges the gap between request context and authorization decisions
 > - How `ScopedValueFilter` uses Java's `ScopedValue` (a preview API in Java 21–24, finalized in Java 25) to propagate request identity through a virtual-thread call stack
-> - How to test authorization in practice: a `CUSTOMER` cannot ship an order; an `ADMIN` can
+> - How to check authorization by hand with `curl`: a `CUSTOMER` cannot ship an order; an `ADMIN` can (the demo's repository holds the automated tests; the end of Step 7 says where)
 > - How to guard a customer's data — the customer and order routes, the GDPR routes from Chapter 7 — with one rule: an authenticated `ADMIN`, or the customer the data belongs to
 > - Why the demo's identity and role headers are a stand-in for a gateway, and why its header-based role resolver must not be copied into a real deployment
 
@@ -25,7 +25,22 @@ The interceptor reads the caller's role from the request context. Rather than th
 
 ### Step 1 — Annotate the restricted commands
 
-Open `domain/src/main/java/org/streamrune/ecommerce/domain/order/OrderCommand.java` and add `@RequireRole("ADMIN")` to `ShipOrder` and `DeliverOrder`:
+Open `domain/src/main/java/org/streamrune/ecommerce/domain/order/OrderCommand.java` and add `@RequireRole("ADMIN")` to `ShipOrder` and `DeliverOrder`. The change is one import and two annotations; the rest of the file is that of Chapter 8:
+
+```java
+import org.streamrune.core.RequireRole;
+
+  @RequireRole("ADMIN")
+  record ShipOrder(String orderId) implements OrderCommand {}
+
+  @RequireRole("ADMIN")
+  record DeliverOrder(String orderId) implements OrderCommand {}
+```
+
+The whole file after the change, to compare with yours:
+
+<details>
+<summary><code>OrderCommand.java</code> at the end of Chapter 9</summary>
 
 ```java
 package org.streamrune.ecommerce.domain.order;
@@ -187,6 +202,8 @@ public sealed interface OrderCommand extends Command {
   }
 }
 ```
+
+</details>
 
 Open `domain/src/main/java/org/streamrune/ecommerce/domain/product/ProductCommand.java` and add `@RequireRole("ADMIN")` to `DiscontinueProduct`:
 
@@ -572,7 +589,7 @@ public final class AccessRefusedException extends RuntimeException {
 }
 ```
 
-and next to it `OwnerOrAdminAccess.java`:
+and next to it `OwnerOrAdminAccess.java`. Its comment names `OwnerOrAdminStreamAccess`, the rule of the per-stream SSE endpoint, which Chapter 15 adds to the same package; until then the `{@link}` has no target, which the compiler ignores:
 
 ```java
 package org.streamrune.ecommerce.queries.access;
@@ -1860,6 +1877,8 @@ A refused request writes no event and leaves the key alone: the check runs befor
 > **Demo shortcut — protect this in production.** The rule is the one a real deployment keeps; what it is handed is not. The demo runs in the trusted-gateway mode without a gateway, so anyone who sends `X-User-Id: c-alice` is Alice, and anyone who adds `X-User-Role: ADMIN` is an operator. Behind real authentication the same classes decide on an identity the client cannot choose.
 
 > **Quarkus and Micronaut.** Both apps use the same `OwnerOrAdminAccess` and `OwnerOrAdminQueries` and answer the two tables above status for status. Each has its own small pieces: a `RequestCaller` that says where its integration keeps the request context (the request-scoped `StreamRuneRequestContextHolder` on Quarkus, the `ScopedValue` or the `StreamRuneContextHelper` thread-local on Micronaut), a mapper from `AccessRefusedException` and one from `AuthorizationException` to `403` (`AccessRefusedExceptionMapper` and `AuthorizationExceptionMapper`, `AccessRefusedExceptionHandler` and `AuthorizationExceptionHandler`), and the `OwnerOrAdminQueries` bean. Neither app uses Bean Validation on its request records, so each has a `RequestChecks` class with the same constraints written out, and a handler runs them before it asks the rule: a malformed request is a `400` in all three apps before the caller is decided. The page of `GET /api/orders` is read the same way in all three: each hands every value of `page` and `size` to `ListPage.parse`, as text, before it asks `OwnerOrAdminQueries`, so a parameter given twice is a `400` in all three. Each of the three apps has an `OwnerOrAdminRestAccessIT` that walks the tables over HTTP with their callers and asserts exactly which rows a list returns; the rule itself is unit-tested as a table in `queries` (`OwnerOrAdminAccessTest`), and the rows of the lists in `projections` (`OwnerOrAdminQueriesTest`).
+
+> **The tests of this chapter live in the demo's repository**, not in the listings: they use the order view as it stands at the end of the tutorial, with the payment fields of Chapter 11. Read them in your clone of the repository (Chapter 1): `queries/src/test/java/org/streamrune/ecommerce/queries/access/OwnerOrAdminAccessTest.java` (the decision table of `OwnerOrAdminAccess`), `projections/src/test/java/org/streamrune/ecommerce/projections/access/OwnerOrAdminQueriesTest.java` (which rows each caller's list returns) and `spring-app/src/test/java/org/streamrune/ecommerce/spring/controller/OwnerOrAdminRestAccessIT.java` (the two tables above over HTTP, against PostgreSQL in Testcontainers).
 
 ---
 
