@@ -299,7 +299,7 @@ Because both panels read the same event store, a `InventoryAdjusted` event you t
 
 ### Audit
 
-The Audit page (`/audit`) has a page-level role guard: when the current role lacks `AUDIT_VIEW` it renders an "Access Restricted" screen instead of the table and sends no request — the backend answers `403` to anyone but an `ADMIN` (Chapter 10). For an `ADMIN`, it fetches the audit log from `GET /api/audit/commands?limit=...` (`@GetMapping("/commands")` under `@RequestMapping("/api/audit")` on `AuditController`). Each entry records the command ID, command type, aggregate ID, user, timestamp, outcome, and event count — the data written by `AuditCommandInterceptor` in Chapter 10.
+The Audit page (`/audit`) has a page-level role guard: when the current role lacks `AUDIT_VIEW` it renders an "Access Restricted" screen instead of the table and sends no request — the backend answers `403` to anyone but an `ADMIN` (Chapter 10). For an `ADMIN`, it fetches the audit log from `GET /api/audit/commands?limit=...` (`@GetMapping("/commands")` under `@RequestMapping("/api/audit")` on `AuditController`). Each entry records the command ID, command type, aggregate ID, user, timestamp, outcome, and event count (a row that a query wrote, such as a `ComplianceReportQuery` of Chapter 10, has no command ID and no aggregate ID, and the table shows a dash in both cells; the table keys its rows by the audit row's own `id`) — the data written by `AuditCommandInterceptor` in Chapter 10.
 
 A **Show** selector at the top lets you choose how many entries to load (25, 50, or 100; the default is 25). There is no client-side report download — just the limit selector and the table.
 

@@ -540,13 +540,14 @@ public class AuditController {
     try (var conn = dataSource.getConnection();
         var ps =
             conn.prepareStatement(
-                "SELECT command_id, command_type, aggregate_id, user_id, occurred_at, outcome, "
+                "SELECT id, command_id, command_type, aggregate_id, user_id, occurred_at, outcome, "
                     + "error_message, event_count FROM audit_log ORDER BY occurred_at DESC LIMIT ?")) {
       ps.setInt(1, limit);
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
           results.add(
               Map.of(
+                  "id", rs.getLong("id"),
                   "commandId", rs.getString("command_id") != null ? rs.getString("command_id") : "",
                   "commandType", rs.getString("command_type"),
                   "aggregateId",
@@ -691,11 +692,12 @@ curl -s http://localhost:8080/api/audit/commands \
   -H 'X-User-Id: admin-1' -H 'X-User-Role: ADMIN' | jq .
 ```
 
-You should see the three entries of these calls first, newest first, and below them the older rows: the `GDPR_FORGET` rows that `ForgetSubjectService` wrote in Chapters 7 and 9. The refused ship attempt is one of them: the audit interceptor runs before the authorization interceptor, so the refusal is recorded as a `FAILURE` with the caller's id:
+You should see the three rows of these calls among the newest, newest first, together with the commands the order's saga and process managers dispatched for it (they have no `userId`), and below them the older rows: the `GDPR_FORGET` rows that `ForgetSubjectService` wrote in Chapters 7 and 9. The refused ship attempt is one of them: the audit interceptor runs before the authorization interceptor, so the refusal is recorded as a `FAILURE` with the caller's id:
 
 ```json
 [
   {
+    "id": 131,
     "commandId": "...",
     "commandType": "CancelOrder",
     "aggregateId": "order-audit-1",
@@ -705,6 +707,7 @@ You should see the three entries of these calls first, newest first, and below t
     "eventCount": 1
   },
   {
+    "id": 124,
     "commandId": "...",
     "commandType": "ShipOrder",
     "aggregateId": "order-audit-1",
@@ -714,6 +717,7 @@ You should see the three entries of these calls first, newest first, and below t
     "eventCount": 0
   },
   {
+    "id": 120,
     "commandId": "...",
     "commandType": "PlaceOrder",
     "aggregateId": "order-audit-1",
@@ -736,8 +740,8 @@ curl -s "http://localhost:8080/api/audit/compliance-report?from=$FROM&to=$(date 
 
 ```json
 {
-  "from": "2026-04-25T09:30:07.272026Z",
-  "to": "2026-04-25T09:30:19.365735Z",
+  "from": "2026-04-25T09:30:07Z",
+  "to": "2026-04-25T09:30:19Z",
   "totalCommands": 9,
   "totalQueries": 0,
   "totalFailures": 1,
@@ -761,7 +765,7 @@ curl -s "http://localhost:8080/api/audit/compliance-report?from=$FROM&to=$(date 
 
 The order of the keys, and of the entries inside the three maps, is not significant.
 
-`from` and `to` are ISO-8601 instants and both are required; a missing or unreadable one, or a `from` after the `to`, answers `400`, and anyone but an `ADMIN` gets `403`. The report counts what the audit trail holds in that range: `totalCommands` is 9, not 3: it also counts the six commands the order's saga and the process managers dispatched for the order (`ReserveStock`, `InitiatePayment`, `CapturePayment`, `ConfirmOrder`, `CancelPayment`, `ReleaseStock`), and `activityByUser` counts only the rows that carry an identity, the three of `customer-1`. The refused `ShipOrder` is the one failure. The request is itself `@Auditable`, so it is now a row of the trail. Ask for the log again and it is the newest one, an entry of `ComplianceReportQuery` for `admin-1` with an empty `commandId` and `aggregateId` and an `eventCount` of 0; a second report over the same range counts it under `queryCountsByType`.
+`from` and `to` are ISO-8601 instants and both are required; a missing or unreadable one, or a `from` after the `to`, answers `400`, and anyone but an `ADMIN` gets `403`. The report counts what the audit trail holds in that range: `totalCommands` is 9, not 3: it also counts the six commands the order's saga and the process managers dispatched for the order (`ReserveStock`, `InitiatePayment`, `CapturePayment`, `ConfirmOrder`, `CancelPayment`, `ReleaseStock`), and `activityByUser` counts only the rows that carry an identity, the three of `customer-1`. The refused `ShipOrder` is the one failure. The request is itself `@Auditable`, so the request itself is a row of the trail. Ask for the log again and it is the newest one, an entry of `ComplianceReportQuery` for `admin-1` with an empty `commandId` and `aggregateId` and an `eventCount` of 0; run the report command again (its `to` is the new current time) and it counts the first request under `queryCountsByType`.
 
 The older `GDPR_FORGET` rows come in groups: a forget writes one row for the key deletion (its `commandId` starts with `gdpr-`, its `aggregateId` is the subject's hash, not the customer id) and one row for each purger it runs, all within the same moment. Which row is which shows in `error_message`, which this endpoint leaves out: the purger rows read `purged read model '<name>'` in the table query below.
 

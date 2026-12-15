@@ -41,13 +41,14 @@ public class AuditController {
     try (var conn = dataSource.getConnection();
         var ps =
             conn.prepareStatement(
-                "SELECT command_id, command_type, aggregate_id, user_id, occurred_at, outcome, "
+                "SELECT id, command_id, command_type, aggregate_id, user_id, occurred_at, outcome, "
                     + "error_message, event_count FROM audit_log ORDER BY occurred_at DESC LIMIT ?")) {
       ps.setInt(1, rows);
       try (ResultSet rs = ps.executeQuery()) {
         while (rs.next()) {
           results.add(
               Map.of(
+                  "id", rs.getLong("id"),
                   "commandId", rs.getString("command_id") != null ? rs.getString("command_id") : "",
                   "commandType", rs.getString("command_type"),
                   "aggregateId",

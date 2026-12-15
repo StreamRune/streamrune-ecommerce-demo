@@ -177,6 +177,9 @@ export interface EventEntry {
 }
 
 export interface AuditEntry {
+  /** The audit row's own id: unique per row, whatever the row records. */
+  id: number;
+  /** Empty for a row a query wrote (for example a `ComplianceReportQuery`). */
   commandId: string;
   commandType: string;
   aggregateId: string;

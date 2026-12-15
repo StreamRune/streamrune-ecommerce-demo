@@ -88,10 +88,10 @@ export default function AuditPage() {
               entries.map((entry) => {
                 const isSuccess = entry.outcome === "SUCCESS";
                 return (
-                  <TableRow key={entry.commandId}>
-                    <TableCell className="font-mono text-xs">{entry.commandId.slice(0, 8)}…</TableCell>
+                  <TableRow key={entry.id}>
+                    <TableCell className="font-mono text-xs">{entry.commandId ? `${entry.commandId.slice(0, 8)}…` : "—"}</TableCell>
                     <TableCell className="text-sm">{entry.commandType}</TableCell>
-                    <TableCell className="font-mono text-xs text-muted-foreground">{entry.aggregateId.slice(0, 8)}…</TableCell>
+                    <TableCell className="font-mono text-xs text-muted-foreground">{entry.aggregateId ? `${entry.aggregateId.slice(0, 8)}…` : "—"}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">{entry.userId || "—"}</TableCell>
                     <TableCell className="text-xs text-muted-foreground tabular-nums">
                       {new Date(entry.occurredAt).toLocaleString()}

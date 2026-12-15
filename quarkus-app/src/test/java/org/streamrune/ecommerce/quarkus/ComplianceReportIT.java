@@ -108,6 +108,7 @@ class ComplianceReportIT {
               assertThat(row.get("userId")).isEqualTo(reporter);
               assertThat((String) row.get("commandType")).contains("ComplianceReportQuery");
               assertThat(row.get("outcome")).isEqualTo("SUCCESS");
+              assertThat(row.get("commandId")).isEqualTo("");
               assertThat(row.get("aggregateId")).isEqualTo("");
             });
   }

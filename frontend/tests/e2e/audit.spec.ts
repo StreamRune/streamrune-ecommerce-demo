@@ -61,4 +61,34 @@ test.describe("Audit Log page", () => {
       expect(request.userId).toBe("admin-1");
     }
   });
+
+  test("rows a query wrote have no command id and still render as separate rows", async ({ page }) => {
+    await mockBackendRoutes(page);
+    const getErrors = collectConsoleErrors(page);
+    const queryRow = (id: number) => ({
+      id,
+      commandId: "",
+      commandType: "ComplianceReportQuery",
+      aggregateId: "",
+      userId: "admin-1",
+      occurredAt: "2026-04-25T09:30:19Z",
+      outcome: "SUCCESS",
+      eventCount: 0,
+    });
+    await page.route("**/api/audit/commands**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([queryRow(12), queryRow(11)]),
+      })
+    );
+
+    await actAs(page, "ADMIN");
+    await page.goto("/audit");
+
+    await expect(page.getByRole("cell", { name: "ComplianceReportQuery" })).toHaveCount(2);
+    await expect(page.getByRole("cell", { name: "—", exact: true })).toHaveCount(4);
+    const keyErrors = getErrors().filter((e) => e.includes("same key"));
+    expect(keyErrors, `Duplicate React keys: ${keyErrors.join("\n")}`).toHaveLength(0);
+  });
 });
