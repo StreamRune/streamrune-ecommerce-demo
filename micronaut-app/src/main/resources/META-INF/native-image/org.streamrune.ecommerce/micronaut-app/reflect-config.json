@@ -76,6 +76,7 @@
 
   {"name": "org.streamrune.ecommerce.queries.query.ListProducts", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
   {"name": "org.streamrune.ecommerce.queries.query.ComplianceReportQuery", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
+  {"name": "org.streamrune.core.audit.ComplianceReport", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
 
   {"name": "org.streamrune.ecommerce.projections.AuditEntry", "allDeclaredConstructors": true, "allDeclaredMethods": true, "allDeclaredFields": true},
 

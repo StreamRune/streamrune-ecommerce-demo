@@ -664,6 +664,7 @@ class OwnerOrAdminRestAccessIT extends AbstractIntegrationTest {
     for (String path :
         new String[] {
           "/api/audit/commands",
+          "/api/audit/compliance-report?from=2026-01-01T00:00:00Z&to=2999-12-31T00:00:00Z",
           "/api/events",
           "/api/events/customer/" + customer,
           "/api/admin/circuit-breaker",
@@ -876,6 +877,10 @@ class OwnerOrAdminRestAccessIT extends AbstractIntegrationTest {
       {"GET", "/api/events?limit=abc"},
       {"GET", "/api/events?offset=abc"},
       {"GET", "/api/audit/commands?limit=abc"},
+      {"GET", "/api/audit/compliance-report"},
+      {"GET", "/api/audit/compliance-report?from=2026-01-01T00:00:00Z"},
+      {"GET", "/api/audit/compliance-report?from=yesterday&to=2026-12-31T00:00:00Z"},
+      {"GET", "/api/audit/compliance-report?from=2026-12-31T00:00:00Z&to=2026-01-01T00:00:00Z"},
       {"GET", "/api/admin/dead-letters?limit=abc"},
       {"GET", "/api/admin/outbox?limit=abc"},
       {"GET", "/api/admin/outbox/failed?limit=abc"},
