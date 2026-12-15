@@ -114,7 +114,7 @@ Interceptor ordering matters here: `audit` goes first, in front of `auth`. The b
 
 ### Step 4 — Wrap the `queryBus` bean with `AuditingQueryBus`
 
-Chapter 5 registered the query handlers on the `cachingQueryBus` bean, and the controllers have injected it as their `QueryBus`. Wrap it: the `queryBus` bean is an `AuditingQueryBus` around the caching bus, and the `cachingQueryBus` bean and its handler registrations are untouched. With two `QueryBus` beans in the context, Spring hands `ProductQueryController`'s `QueryBus queryBus` parameter the bean whose name matches it, `queryBus`.
+Chapter 5 registered the query handlers on the `cachingQueryBus` bean, and the controllers have injected it as their `QueryBus`. Wrap it: the `queryBus` bean is an `AuditingQueryBus` around the caching bus, and the `cachingQueryBus` bean keeps the registration of Chapter 5 (Step 6 adds a second one). With two `QueryBus` beans in the context, Spring hands `ProductQueryController`'s `QueryBus queryBus` parameter the bean whose name matches it, `queryBus`.
 
 Add the `queryBus` bean to `StreamRuneConfig`:
 
@@ -168,6 +168,7 @@ import org.streamrune.ecommerce.domain.product.ProductCommand;
 import org.streamrune.ecommerce.domain.product.ProductState;
 import org.streamrune.ecommerce.projections.*;
 import org.streamrune.ecommerce.projections.access.OwnerOrAdminQueries;
+import org.streamrune.ecommerce.queries.query.ComplianceReportQuery;
 import org.streamrune.ecommerce.queries.query.ListProducts;
 import org.streamrune.postgres.*;
 import org.streamrune.runtime.*;
@@ -444,10 +445,15 @@ public class StreamRuneConfig {
 
   // Query Bus with caching + auditing
   @Bean
-  public CachingQueryBus cachingQueryBus(ProductProjection productProjection) {
+  public CachingQueryBus cachingQueryBus(
+      ProductProjection productProjection,
+      org.streamrune.core.audit.ComplianceReportQuery complianceReports) {
     var simpleQueryBus = new SimpleQueryBus();
     var cachingBus = CachingQueryBus.builder().delegate(simpleQueryBus).build();
     cachingBus.register(ListProducts.class, (ListProducts q) -> productProjection.listAll());
+    cachingBus.register(
+        ComplianceReportQuery.class,
+        (ComplianceReportQuery q) -> complianceReports.generate(q.from(), q.to()));
     return cachingBus;
   }
 
@@ -494,25 +500,37 @@ Create `spring-app/src/main/java/org/streamrune/ecommerce/spring/controller/Audi
 package org.streamrune.ecommerce.spring.controller;
 
 import java.sql.ResultSet;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
 import org.springframework.web.bind.annotation.*;
+import org.streamrune.core.QueryBus;
+import org.streamrune.core.audit.ComplianceReport;
 import org.streamrune.ecommerce.queries.access.OwnerOrAdminAccess;
+import org.streamrune.ecommerce.queries.query.ComplianceReportQuery;
 
 /**
- * The command audit log, for the {@code ADMIN} role ({@code 403} otherwise): a row names the user
- * who sent a command and the aggregate it was sent to, for every customer.
+ * The command audit log and the compliance report, for the {@code ADMIN} role ({@code 403}
+ * otherwise): a row names the user who sent a command and the aggregate it was sent to, for every
+ * customer.
+ *
+ * <p>The report is a {@link ComplianceReportQuery} dispatched on the application's {@link
+ * QueryBus}, whose {@code AuditingQueryBus} records the dispatch, because the query is
+ * {@code @Auditable}: asking for a report is itself a row of the audit trail.
  */
 @RestController
 @RequestMapping("/api/audit")
 public class AuditController {
 
   private final DataSource dataSource;
+  private final QueryBus queryBus;
 
-  public AuditController(DataSource dataSource) {
+  public AuditController(DataSource dataSource, QueryBus queryBus) {
     this.dataSource = dataSource;
+    this.queryBus = queryBus;
   }
 
   @GetMapping("/commands")
@@ -529,7 +547,7 @@ public class AuditController {
         while (rs.next()) {
           results.add(
               Map.of(
-                  "commandId", rs.getString("command_id"),
+                  "commandId", rs.getString("command_id") != null ? rs.getString("command_id") : "",
                   "commandType", rs.getString("command_type"),
                   "aggregateId",
                       rs.getString("aggregate_id") != null ? rs.getString("aggregate_id") : "",
@@ -544,12 +562,41 @@ public class AuditController {
     }
     return results;
   }
+
+  /**
+   * The compliance report of the audit trail between two instants, inclusive: how many commands and
+   * queries ran, how many failed, and the counts by type and by user. {@code from} and {@code to}
+   * are ISO-8601 instants ({@code 2026-01-01T00:00:00Z}); a missing or unreadable one, or a {@code
+   * from} after the {@code to}, is {@code 400}.
+   */
+  @GetMapping("/compliance-report")
+  public ComplianceReport complianceReport(
+      @RequestParam(required = false) String from, @RequestParam(required = false) String to) {
+    Instant start = instant(from, "from");
+    Instant end = instant(to, "to");
+    if (start.isAfter(end)) {
+      throw new IllegalArgumentException("from must not be after to");
+    }
+    OwnerOrAdminAccess.requireAdmin(RequestCaller.current());
+    return queryBus.dispatch(new ComplianceReportQuery(start, end));
+  }
+
+  private static Instant instant(String value, String name) {
+    if (value == null || value.isBlank()) {
+      throw new IllegalArgumentException(name + " is required");
+    }
+    try {
+      return Instant.parse(value);
+    } catch (DateTimeParseException e) {
+      throw new IllegalArgumentException(name + " must be an ISO-8601 instant");
+    }
+  }
 }
 ```
 
-This controller queries `audit_log` directly via JDBC rather than through a query handler. The endpoint is intentionally read-only and paginated — the `limit` parameter prevents runaway result sets. In a production system you would add filtering by date range, user ID, or outcome.
+`GET /api/audit/commands` queries `audit_log` directly via JDBC rather than through a query handler. The endpoint is intentionally read-only and paginated — the `limit` parameter prevents runaway result sets. In a production system you would add filtering by date range, user ID, or outcome. The second endpoint, `GET /api/audit/compliance-report`, goes through the query bus instead; Step 6 creates the query it dispatches and registers its handler.
 
-Its first line is the guard: the log says who sent which command to which aggregate, for every customer, so it is for operators. `@RequireRole` guards commands, and this is a read, so the controller calls `OwnerOrAdminAccess.requireAdmin` from Chapter 9 with the caller `RequestCaller` hands it, and a request from anyone but an `ADMIN` is answered `403`. The identity and the role are the `X-User-Id` and `X-User-Role` headers — the demo shortcut from Chapter 9, which a real deployment replaces with authentication.
+Its guard comes first: the log says who sent which command to which aggregate, for every customer, so it is for operators. `@RequireRole` guards commands, and this is a read, so the controller calls `OwnerOrAdminAccess.requireAdmin` from Chapter 9 with the caller `RequestCaller` hands it, and a request from anyone but an `ADMIN` is answered `403`. The report endpoint reads its `from` and `to` first, so a request without them, with one that is not an ISO-8601 instant, or with a `from` after the `to`, is a `400` whoever sent it, and a well-formed one from anyone but an `ADMIN` is a `403`. The identity and the role are the `X-User-Id` and `X-User-Role` headers — the demo shortcut from Chapter 9, which a real deployment replaces with authentication.
 
 ### Step 6 — Create ComplianceReportQuery
 
@@ -572,7 +619,24 @@ Both the `Query` interface and the `ComplianceReport` result type are fully qual
 
 This query represents a compliance report request for a given time window. The `@Auditable` annotation tells `AuditingQueryBus` to record every dispatch — including who requested the report, when, and whether it succeeded. Compliance reports are themselves a sensitive operation that should be auditable: if a regulator asks "who pulled a compliance report last quarter?", you need this trail.
 
-In the real demo this record is a standalone illustration of the `@Auditable` opt-in: no handler is registered for it in `StreamRuneConfig.java`, and nothing dispatches it. It compiles and demonstrates the annotation contract, but it is not wired into any flow. As a consequence, nothing you run in this tutorial writes a query row to `audit_log`: every query the controllers dispatch is a routine read without `@Auditable`, and Step 7 checks the command rows only. A dispatched `@Auditable` query would add a row with a `null` `commandId` and `aggregateType` and an `eventCount` of 0. Registering a handler — one that queries `audit_log` filtered by `occurred_at BETWEEN ? AND ?` and returns a structured report — is an optional extension you could add, not something the demo actually does. The important thing demonstrated here is the annotation contract: placing `@Auditable` on a dispatchable query record is the complete opt-in mechanism.
+The query needs a handler, and the handler is the report the backend already builds. `streamrune-core` ships the service interface `org.streamrune.core.audit.ComplianceReportQuery` (the one the record's name must not clash with), and the framework's auto-configuration provides a bean of it that reads `audit_log`: `generate(from, to)` returns a `ComplianceReport` with the number of commands and queries in the range, the number of failures, and the counts by type and by user. Register it on the caching bus next to the product list. Replace the `cachingQueryBus` bean of `StreamRuneConfig` with:
+
+```java
+@Bean
+public CachingQueryBus cachingQueryBus(
+    ProductProjection productProjection,
+    org.streamrune.core.audit.ComplianceReportQuery complianceReports) {
+  var simpleQueryBus = new SimpleQueryBus();
+  var cachingBus = CachingQueryBus.builder().delegate(simpleQueryBus).build();
+  cachingBus.register(ListProducts.class, (ListProducts q) -> productProjection.listAll());
+  cachingBus.register(
+      ComplianceReportQuery.class,
+      (ComplianceReportQuery q) -> complianceReports.generate(q.from(), q.to()));
+  return cachingBus;
+}
+```
+
+Add the import of the record, `org.streamrune.ecommerce.queries.query.ComplianceReportQuery`, to the class; the service interface stays fully qualified, for the clash described above. The endpoint of Step 5 builds the query from `from` and `to` and dispatches it on the `queryBus` bean, the `AuditingQueryBus` of Step 4, so the dispatch is recorded: asking for a report writes a row to `audit_log` with a `null` `commandId`, `aggregateType` and `aggregateId` — the endpoint of Step 5 shows the `commandId` and the `aggregateId` as empty strings — and an `eventCount` of 0. The Quarkus and Micronaut apps register the same handler in a `ComplianceReportHandler` class that runs when the application starts, on the `SimpleQueryBus` their integrations provide, and dispatch on the `QueryBus` the integration builds; its `AuditingQueryBus` sees the request's caller the same way.
 
 ### Step 7 — Verify
 
@@ -585,6 +649,9 @@ Start the application:
 **Dispatch a few commands:**
 
 ```bash
+# The start of the range the report below covers
+FROM=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
 # Place an order
 curl -X POST http://localhost:8080/api/orders \
   -H 'Content-Type: application/json' \
@@ -660,6 +727,42 @@ You should see the three entries of these calls first, newest first, and below t
 
 The order of the keys inside an entry is not significant; your answer may print them in another order. Without the wait, the cancel is refused by the access rule in the controller (`403 Only an ADMIN or the customer themself may do this`) before it reaches the bus, and no `CancelOrder` row is written: send it again once the order reads back.
 
+**Ask for the compliance report:**
+
+```bash
+curl -s "http://localhost:8080/api/audit/compliance-report?from=$FROM&to=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  -H 'X-User-Id: admin-1' -H 'X-User-Role: ADMIN' | jq .
+```
+
+```json
+{
+  "from": "2026-04-25T09:30:07.272026Z",
+  "to": "2026-04-25T09:30:19.365735Z",
+  "totalCommands": 9,
+  "totalQueries": 0,
+  "totalFailures": 1,
+  "commandCountsByType": {
+    "PlaceOrder": 1,
+    "ShipOrder": 1,
+    "CancelOrder": 1,
+    "ReserveStock": 1,
+    "InitiatePayment": 1,
+    "CapturePayment": 1,
+    "ConfirmOrder": 1,
+    "CancelPayment": 1,
+    "ReleaseStock": 1
+  },
+  "queryCountsByType": {},
+  "activityByUser": {
+    "customer-1": 3
+  }
+}
+```
+
+The order of the keys, and of the entries inside the three maps, is not significant.
+
+`from` and `to` are ISO-8601 instants and both are required; a missing or unreadable one, or a `from` after the `to`, answers `400`, and anyone but an `ADMIN` gets `403`. The report counts what the audit trail holds in that range: `totalCommands` is 9, not 3: it also counts the six commands the order's saga and the process managers dispatched for the order (`ReserveStock`, `InitiatePayment`, `CapturePayment`, `ConfirmOrder`, `CancelPayment`, `ReleaseStock`), and `activityByUser` counts only the rows that carry an identity, the three of `customer-1`. The refused `ShipOrder` is the one failure. The request is itself `@Auditable`, so it is now a row of the trail. Ask for the log again and it is the newest one, an entry of `ComplianceReportQuery` for `admin-1` with an empty `commandId` and `aggregateId` and an `eventCount` of 0; a second report over the same range counts it under `queryCountsByType`.
+
 The older `GDPR_FORGET` rows come in groups: a forget writes one row for the key deletion (its `commandId` starts with `gdpr-`, its `aggregateId` is the subject's hash, not the customer id) and one row for each purger it runs, all within the same moment. Which row is which shows in `error_message`, which this endpoint leaves out: the purger rows read `purged read model '<name>'` in the table query below.
 
 Each entry records the command type, the aggregate it targeted, the caller's identity, and the number of events produced. A `PlaceOrder` that creates one `OrderPlaced` event shows `eventCount: 1`. The row of a failed command also holds the exception message in `error_message`, which this endpoint leaves out. Read it from the table:
@@ -687,9 +790,9 @@ The `userId` in each entry is simply what `X-User-Id` said, because the demo run
 
 - **`AuditCommandInterceptor`** is a `CommandInterceptor` that intercepts every command execution. It captures the caller's user ID and the bound `CorrelationId` in `before()` on a per-thread stack, records both on the entry, writes a `SUCCESS` (or `VETOED`) entry in `after()`, and writes a `FAILURE` entry in `onError()`, storing the exception message through `LogSanitizer.sanitizeFreeText`. Interceptor position in the chain determines which failures are recorded: in front of authorization and validation, as here, it records the commands they refuse.
 
-- **`AuditingQueryBus`** is a `QueryBus` decorator. It wraps any existing bus and adds selective auditing: only queries annotated with `@Auditable` are recorded. The annotation check uses a `ConcurrentHashMap` cache so reflection is invoked at most once per query type. The real demo wraps `CachingQueryBus` inside `AuditingQueryBus` (`AuditingQueryBus → CachingQueryBus → SimpleQueryBus`), meaning every `@Auditable` dispatch is logged — including cache hits. The `cachingQueryBus` bean and its handler registrations are untouched by this change; only the outer `queryBus` bean is replaced.
+- **`AuditingQueryBus`** is a `QueryBus` decorator. It wraps any existing bus and adds selective auditing: only queries annotated with `@Auditable` are recorded. The annotation check uses a `ConcurrentHashMap` cache so reflection is invoked at most once per query type. The real demo wraps `CachingQueryBus` inside `AuditingQueryBus` (`AuditingQueryBus → CachingQueryBus → SimpleQueryBus`), meaning every `@Auditable` dispatch is logged — including cache hits. The wrapping itself replaces only the outer `queryBus` bean; the `cachingQueryBus` bean keeps its registrations.
 
-- **`ComplianceReportQuery`** is a `Query<ComplianceReport>` record that carries `@Auditable`. It demonstrates the opt-in contract: implementing `Query<R>` makes it dispatchable, and annotating it with `@Auditable` is all the bus needs to record the dispatch. In the real demo it is a standalone illustration — no handler is registered for it and nothing dispatches it; wiring a handler is an optional extension, not part of the demo's runtime flow. (Note: fully qualify the result type — `streamrune-core` has an unrelated `ComplianceReportQuery` interface in the same `org.streamrune.core.audit` package that a wildcard import would clash with.)
+- **`ComplianceReportQuery`** is a `Query<ComplianceReport>` record that carries `@Auditable`. Implementing `Query<R>` makes it dispatchable, and annotating it with `@Auditable` is all the bus needs to record the dispatch. The demo registers a handler for it, the backend's `org.streamrune.core.audit.ComplianceReportQuery` service asked for the query's range, and `GET /api/audit/compliance-report` dispatches it on the `AuditingQueryBus` for an `ADMIN`, so a request for the report leaves a row in the trail it reports on. (Note: fully qualify the result type — `streamrune-core` has an unrelated `ComplianceReportQuery` interface in the same `org.streamrune.core.audit` package that a wildcard import would clash with.)
 
 ### Bonus: `AuditProjection` — event-level audit log
 

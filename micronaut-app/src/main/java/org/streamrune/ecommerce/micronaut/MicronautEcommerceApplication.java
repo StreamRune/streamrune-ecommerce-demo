@@ -27,6 +27,7 @@ import org.streamrune.ecommerce.domain.product.ProductEvent;
 @SerdeImport(org.streamrune.ecommerce.queries.dto.OrderPage.class)
 @SerdeImport(org.streamrune.ecommerce.queries.dto.CustomerView.class)
 @SerdeImport(org.streamrune.ecommerce.queries.dto.InventoryView.class)
+@SerdeImport(org.streamrune.core.audit.ComplianceReport.class)
 @SerdeImport(ProductEvent.ProductCreated.class)
 @SerdeImport(ProductEvent.PriceUpdated.class)
 @SerdeImport(ProductEvent.ProductDiscontinued.class)

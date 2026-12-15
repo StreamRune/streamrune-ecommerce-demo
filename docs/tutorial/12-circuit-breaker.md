@@ -226,6 +226,7 @@ import org.streamrune.ecommerce.domain.product.ProductCommand;
 import org.streamrune.ecommerce.domain.product.ProductState;
 import org.streamrune.ecommerce.projections.*;
 import org.streamrune.ecommerce.projections.access.OwnerOrAdminQueries;
+import org.streamrune.ecommerce.queries.query.ComplianceReportQuery;
 import org.streamrune.ecommerce.queries.query.ListProducts;
 import org.streamrune.postgres.*;
 import org.streamrune.runtime.*;
@@ -656,10 +657,15 @@ public class StreamRuneConfig {
 
   // Query Bus with caching + auditing
   @Bean
-  public CachingQueryBus cachingQueryBus(ProductProjection productProjection) {
+  public CachingQueryBus cachingQueryBus(
+      ProductProjection productProjection,
+      org.streamrune.core.audit.ComplianceReportQuery complianceReports) {
     var simpleQueryBus = new SimpleQueryBus();
     var cachingBus = CachingQueryBus.builder().delegate(simpleQueryBus).build();
     cachingBus.register(ListProducts.class, (ListProducts q) -> productProjection.listAll());
+    cachingBus.register(
+        ComplianceReportQuery.class,
+        (ComplianceReportQuery q) -> complianceReports.generate(q.from(), q.to()));
     return cachingBus;
   }
 

@@ -90,6 +90,7 @@ class TutorialLedgerTest {
           controller("POST /api/orders/{id}/ship", 8),
           controller("POST /api/orders/{id}/cancel", 8),
           controller("GET /api/audit/commands", 10),
+          controller("GET /api/audit/compliance-report", 10),
           controller("GET /api/saga/fulfillments", 11),
           controller("GET /api/saga/fulfillments/{id}", 11),
           controller("POST /api/saga/fulfillments/{id}/inject-failure", 11),

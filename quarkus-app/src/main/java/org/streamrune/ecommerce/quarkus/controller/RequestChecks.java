@@ -1,6 +1,8 @@
 package org.streamrune.ecommerce.quarkus.controller;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 
 /**
@@ -100,5 +102,23 @@ final class RequestChecks {
       throw new IllegalArgumentException(name + " is required");
     }
     return wholeNumber(value, name, 0L);
+  }
+
+  /** A query parameter the request must carry, read as an ISO-8601 instant. */
+  static Instant instant(String value, String name) {
+    if (value == null || value.isBlank()) {
+      throw new IllegalArgumentException(name + " is required");
+    }
+    try {
+      return Instant.parse(value);
+    } catch (DateTimeParseException e) {
+      throw new IllegalArgumentException(name + " must be an ISO-8601 instant");
+    }
+  }
+
+  static void notAfter(Instant start, Instant end, String startName, String endName) {
+    if (start.isAfter(end)) {
+      throw new IllegalArgumentException(startName + " must not be after " + endName);
+    }
   }
 }

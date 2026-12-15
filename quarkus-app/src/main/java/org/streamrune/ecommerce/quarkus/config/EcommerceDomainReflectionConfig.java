@@ -1,6 +1,7 @@
 package org.streamrune.ecommerce.quarkus.config;
 
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import org.streamrune.core.audit.ComplianceReport;
 import org.streamrune.ecommerce.commands.integration.EcommerceIntegrationEventMapper;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentDetail;
 import org.streamrune.ecommerce.commands.saga.OrderFulfillmentState;
@@ -153,6 +154,7 @@ import org.streamrune.ecommerce.queries.query.ListProducts;
       // ── query records ─────────────────────────────────────────────────────────
       ListProducts.class,
       ComplianceReportQuery.class,
+      ComplianceReport.class,
 
       // ── projections data ──────────────────────────────────────────────────────
       AuditEntry.class,
