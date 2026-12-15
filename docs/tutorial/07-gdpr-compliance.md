@@ -271,7 +271,7 @@ import org.streamrune.core.types.SubjectId;
  *
  * <p>Crypto-shredding (deleting the subject's encryption key) only makes the {@code @Encrypted}
  * event fields undecryptable; the {@code customers_view} row built by {@link CustomerProjection}
- * still holds the plaintext PII it captured before the forget. {@link ForgetSubjectService} invokes
+ * still holds the plaintext PII it captured before the forget. {@code ForgetSubjectService} invokes
  * this purger after the key is shredded so the row is actually removed.
  *
  * <p>The customer id is the subject id (see {@code @Encrypted(subjectId = "customerId")} on {@code
