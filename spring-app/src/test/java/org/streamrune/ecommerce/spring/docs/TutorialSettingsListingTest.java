@@ -14,11 +14,10 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 /**
- * Chapter 1 gives the demo's {@code settings.gradle.kts} twice: the composite build block, "exact
- * copy from the real demo", and in Step 1 the whole file, with a note that says the demo's own file
- * differs only in its {@code include(...)} call, which also lists the modules the note names. This
- * test holds the chapter to both statements, so a change to the settings file shows up as a failure
- * here until the chapter follows it.
+ * Chapter 1 gives the demo's {@code settings.gradle.kts} in Step 1 as a whole file, with a note
+ * that says the demo's own file differs only in its {@code include(...)} call, which also lists the
+ * modules the note names. This test holds the chapter to that statement, so a change to the
+ * settings file shows up as a failure here until the chapter follows it.
  */
 class TutorialSettingsListingTest {
 
@@ -26,26 +25,14 @@ class TutorialSettingsListingTest {
 
   private static final Path SETTINGS = Path.of("../settings.gradle.kts");
 
-  private static final String BLOCK_INTRO =
-      "Open `settings.gradle.kts` and add the composite build block **before** the `include(...)`"
-          + " call (exact copy from the real demo):";
-
   private static final String FILE_INTRO =
-      "Open `settings.gradle.kts` and replace its contents with the composite build version (Path"
-          + " A):";
+      "Open `settings.gradle.kts` and replace its contents with the demo's. Without"
+          + " `-PstreamruneLocal` the composite build block does nothing and the build uses the"
+          + " released artifacts:";
 
   private static final String NOTE_START = "> The real demo's `settings.gradle.kts` also includes ";
 
   private static final Pattern MODULE = Pattern.compile("\"([a-z0-9-]+)\"");
-
-  @Test
-  void theCompositeBuildBlockIsCopiedFromTheDemo() throws Exception {
-    String block = String.join("\n", listingAfter(BLOCK_INTRO));
-
-    assertThat(Files.readString(SETTINGS))
-        .as("the composite build block of chapter 1 appears verbatim in settings.gradle.kts")
-        .contains(block);
-  }
 
   @Test
   void theWholeFileListingIsTheDemosFileApartFromItsIncludeList() throws Exception {

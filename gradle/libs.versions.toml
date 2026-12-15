@@ -1,8 +1,7 @@
 [versions]
-# Unreleased preview, published to https://central.sonatype.com/repository/maven-snapshots/
-# (declared in the root build.gradle.kts). A ../streamrune checkout replaces it via the composite
-# build in settings.gradle.kts.
-streamrune = "1.0.0-alpha-SNAPSHOT"
+# Published to Maven Central. -PstreamruneLocal replaces it with a framework checkout via the
+# composite build in settings.gradle.kts.
+streamrune = "1.0.0"
 # Frameworks
 spring-boot = "4.2.0"
 spring-dependency-management = "1.1.7"

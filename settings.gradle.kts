@@ -1,12 +1,32 @@
 rootProject.name = "streamrune-ecommerce-demo"
 
-// Composite build: resolve StreamRune from local source when available.
-// Falls back to the published StreamRune artifacts when the directory doesn't exist
-// (e.g., inside a Docker build or CI without the framework checkout). The default clone
-// directory of github.com/StreamRune/streamrune is lowercase, so the name matters on
-// case-sensitive file systems.
-val frameworkDir = file("../streamrune")
-if (frameworkDir.isDirectory) {
+// The demo builds against the StreamRune release that gradle/libs.versions.toml names, from Maven
+// Central. -PstreamruneLocal includes a framework checkout as a composite build instead, for work
+// that changes the framework and the demo together: Gradle then compiles every org.streamrune module
+// from that source. Without a value the checkout is ../streamrune (the default clone directory of
+// github.com/StreamRune/streamrune is lowercase, so the name matters on case-sensitive file
+// systems); -PstreamruneLocal=<path> names another one, absolute or relative to this directory (a
+// leading ~ is not expanded). Put streamruneLocal=true in
+// ~/.gradle/gradle.properties to make it the default of every build on your machine.
+// Every build says which framework it compiles against. The notice is printed while this script
+// runs: with the configuration cache on, a build that reuses a cache entry runs no settings script
+// and prints nothing; the property and the checkout directory are inputs of the cache entry.
+val frameworkVersion: String? =
+    file("gradle/libs.versions.toml").takeIf { it.isFile }?.readLines()
+        ?.firstNotNullOfOrNull { Regex("""^streamrune\s*=\s*"([^"]+)"""").find(it)?.groupValues?.get(1) }
+val frameworkPath: String? =
+    providers.gradleProperty("streamruneLocal").orNull
+        ?.takeUnless { it.equals("false", ignoreCase = true) }
+        ?.let { if (it.isEmpty() || it.equals("true", ignoreCase = true)) "../streamrune" else it }
+val frameworkDir: File? = frameworkPath?.let { file(it) }
+if (frameworkDir == null) {
+    logger.lifecycle("StreamRune framework: Maven Central ${frameworkVersion ?: "(version unknown)"}")
+} else {
+    if (!frameworkDir.resolve("settings.gradle.kts").isFile) {
+        throw GradleException(
+            "-PstreamruneLocal needs a framework checkout in $frameworkDir: " +
+                "git clone https://github.com/StreamRune/streamrune.git $frameworkDir")
+    }
     includeBuild(frameworkDir) {
         dependencySubstitution {
             substitute(module("org.streamrune:streamrune-core")).using(project(":streamrune-core"))
@@ -22,18 +42,6 @@ if (frameworkDir.isDirectory) {
             substitute(module("org.streamrune:streamrune-rabbitmq-outbox")).using(project(":streamrune-outbox:streamrune-rabbitmq-outbox"))
         }
     }
-}
-
-// Every build says which framework it compiles against: the sibling checkout and its revision, or
-// the published artifacts (a warning). -PrequireFrameworkSibling turns the second case into a
-// failure, for a run that must test the local framework source rather than a published build.
-// The notice is printed while this script runs. With the configuration cache on, a build that
-// reuses a cache entry runs no settings script and prints nothing; the guard still holds, because
-// the sibling directory and the property are inputs of the cache entry.
-val frameworkVersion: String? =
-    file("gradle/libs.versions.toml").takeIf { it.isFile }?.readLines()
-        ?.firstNotNullOfOrNull { Regex("""^streamrune\s*=\s*"([^"]+)"""").find(it)?.groupValues?.get(1) }
-if (frameworkDir.isDirectory) {
     val revision =
         runCatching {
             providers.exec {
@@ -42,21 +50,7 @@ if (frameworkDir.isDirectory) {
             }.standardOutput.asText.get().trim()
         }.getOrNull()
     logger.lifecycle(
-        "StreamRune framework: composite ../streamrune @ ${revision?.ifEmpty { null } ?: "unknown revision"}")
-} else {
-    val published =
-        when {
-            frameworkVersion == null -> "the published artifacts"
-            frameworkVersion.endsWith("-SNAPSHOT") -> "Central snapshot $frameworkVersion"
-            else -> "Maven Central $frameworkVersion"
-        }
-    val message = "StreamRune framework: $published (no ../streamrune sibling)"
-    if (providers.gradleProperty("requireFrameworkSibling").map { it != "false" }.getOrElse(false)) {
-        throw GradleException(
-            "$message. -PrequireFrameworkSibling needs a framework checkout in ../streamrune: " +
-                "git clone https://github.com/StreamRune/streamrune.git ../streamrune")
-    }
-    logger.warn(message)
+        "StreamRune framework: composite $frameworkPath @ ${revision?.ifEmpty { null } ?: "unknown revision"}")
 }
 
 include(

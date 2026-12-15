@@ -17,5 +17,5 @@ Please give us reasonable time to release a fix before disclosing details public
 
 ## Supported versions
 
-The demo tracks the framework's latest preview build
-(`1.0.0-alpha-SNAPSHOT`); only `main` receives fixes.
+The demo builds against the StreamRune release that `gradle/libs.versions.toml` names; only `main`
+receives fixes.
