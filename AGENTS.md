@@ -32,16 +32,9 @@ Where each topic is written down:
 
 ## 2. Build and test
 
-**The framework comes from Maven Central unless you ask for a checkout.** The demo compiles
-against the StreamRune release `gradle/libs.versions.toml` names (`1.0.0`). `-PstreamruneLocal`
-makes `settings.gradle.kts` include `../streamrune` as a composite build, and the demo then compiles
-against that source; `-PstreamruneLocal=<path>` names another checkout, and a missing one fails the
-build. Every build says which, either `StreamRune framework: Maven Central 1.0.0` or
-`StreamRune framework: composite ../streamrune @ <revision>`. For a change that needs framework API
-the release lacks, clone the framework next to the demo and pass the property:
-
-    git clone https://github.com/StreamRune/streamrune.git ../streamrune
-    ./gradlew build -PstreamruneLocal
+**The framework comes from Maven Central.** The demo compiles against the StreamRune release
+`gradle/libs.versions.toml` names (`1.0.0`). Trying an unreleased framework change is a local,
+uncommitted setup (CONTRIBUTING.md, "Trying an unreleased framework change").
 
 The build uses a Java 25 toolchain that Gradle finds among the installed JDKs and does not download,
 so install a JDK 25 first (GraalVM CE 25.0.1 builds the native images). Every module compiles, and
@@ -69,9 +62,7 @@ In `frontend/`, after `npm ci`:
   an unreachable backend fails the run instead of skipping.
 
 - **`quickCheck` is the inner loop, `build` is the gate.** A green `quickCheck` says nothing about
-  the applications' suites: run `./gradlew build` before every pull request (with
-  `-PstreamruneLocal` and the framework branch the change needs checked out in `../streamrune`,
-  when it needs one).
+  the applications' suites: run `./gradlew build` before every pull request.
 - **Exit codes.** Never pipe Gradle through `tail`, `grep` or `head` when its result matters: the
   pipeline reports the status of its last command, not Gradle's. Redirect and print the status
   instead, `./gradlew build > build.log 2>&1; echo "EXIT=$?"`, and start a full build in the
@@ -200,8 +191,7 @@ In `frontend/`, after `npm ci`:
 
 - **`git stash` is shared** by every worktree of a clone, so another session can pop an entry. In a
   worktree, set work aside with a commit on your branch.
-- **The release, not the framework's `main`.** Without `-PstreamruneLocal` the demo compiles against
-  the StreamRune release: a change that needs framework API not yet released fails to compile there,
+- **The release, not the framework's `main`.** The demo compiles against the StreamRune release: a change that needs framework API not yet released fails to compile there,
   and CI builds it the same way, so such a change waits for the framework release that brings the
   API.
 - **`--enable-preview`.** A test or main class started from an IDE needs `--enable-preview` on its
