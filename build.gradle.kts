@@ -54,11 +54,6 @@ subprojects {
     }
 
     repositories {
-        // Opt-in only (./gradlew -PuseMavenLocal=true ...): a stale ~/.m2 copy of the framework must
-        // never shadow the published artifacts by accident.
-        if (providers.gradleProperty("useMavenLocal").isPresent) {
-            mavenLocal()
-        }
         mavenCentral()
     }
 

@@ -26,9 +26,7 @@ class TutorialSettingsListingTest {
   private static final Path SETTINGS = Path.of("../settings.gradle.kts");
 
   private static final String FILE_INTRO =
-      "Open `settings.gradle.kts` and replace its contents with the demo's. Without"
-          + " `-PstreamruneLocal` the composite build block does nothing and the build uses the"
-          + " released artifacts:";
+      "Open `settings.gradle.kts` and replace its contents with the demo's:";
 
   private static final String NOTE_START = "> The real demo's `settings.gradle.kts` also includes ";
 

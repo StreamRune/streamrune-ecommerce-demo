@@ -1,6 +1,5 @@
 [versions]
-# Published to Maven Central. -PstreamruneLocal replaces it with a framework checkout via the
-# composite build in settings.gradle.kts.
+# The StreamRune release, from Maven Central.
 streamrune = "1.0.0"
 # Frameworks
 spring-boot = "4.2.0"
