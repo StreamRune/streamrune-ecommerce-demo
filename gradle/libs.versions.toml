@@ -61,7 +61,7 @@ assertj = "3.27.7"
 awaitility = "4.2.2"
 
 # Build plugins
-spotless = "7.1.0"
+spotless = "8.12.0"
 graalvm = "1.1.20"
 
 [libraries]
