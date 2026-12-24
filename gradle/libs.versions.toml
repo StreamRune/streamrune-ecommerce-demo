@@ -38,7 +38,7 @@ rabbitmq = "5.25.0"
 
 # Observability
 # The OpenTelemetry version Spring Boot 4.2 manages: spring-app's API matches the SDK of its tracing.
-opentelemetry = "1.68.0"
+opentelemetry = "1.69.0"
 # The OpenTelemetry version micronaut-tracing 8.3 builds on: micronaut-app's OTLP exporter matches
 # the SDK that module brings. Spring Boot and Quarkus manage the OpenTelemetry of their apps.
 opentelemetry-micronaut = "1.64.0"
