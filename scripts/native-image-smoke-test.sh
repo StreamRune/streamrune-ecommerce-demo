@@ -8,14 +8,14 @@
 # inventory holds, which its saga cancels with the stock reason.
 # It prints the binary's resident memory after startup and after the probes, for information.
 # It then stops the binary with SIGTERM, waits for it to exit, prints its output, and fails the run
-# when that output (startup, requests and shutdown) holds a GraalVM UnsupportedFeatureError.
+# when that output (startup, requests and shutdown) holds a GraalVM UnsupportedFeatureError or a class
+# that did not initialize (ExceptionInInitializerError, NoClassDefFoundError).
 #
 # Usage:
 #   ./scripts/native-image-smoke-test.sh [spring|quarkus|micronaut|all]
 #
-# Requires: Docker (for Postgres), GraalVM JDK 25 on PATH, curl. For spring and micronaut on a
-# GraalVM without lib/svm/schemas/reachability-metadata-schema.json (e.g. GraalVM CE 25.0.1), export
-# ORG_GRADLE_PROJECT_graalvmMetadataRepository first (README, "GraalVM Native Image").
+# Requires: Docker (for Postgres), a GraalVM based on JDK 25.0.3 or later on PATH (README, "GraalVM
+# Native Image"), curl.
 # The binary's output goes to build/native-smoke-<framework>-app.log and is printed after it stops.
 #
 # SMOKE_PG_CONTAINER=<name-or-id> reuses an already-running Postgres container published on
@@ -649,19 +649,21 @@ probe_and_stop() {
   sed 's/^/  | /' "$app_log"
   echo "  ── end of $fw binary output ──"
 
-  # A GraalVM UnsupportedFeatureError is a native-image gap a request or the shutdown ran into, even
-  # when every probe above answered as expected.
-  if grep -q 'UnsupportedFeatureError' "$app_log"; then
-    echo "  ✗ The binary's output holds an UnsupportedFeatureError:"
-    grep -m 3 'UnsupportedFeatureError' "$app_log" | sed 's/^/    /'
+  # Each of these errors is a native-image gap a request or the shutdown ran into, even when every
+  # probe above answered as expected: a GraalVM feature the image lacks, or a class whose static
+  # initializer fails, for example on a reflective read the image has no metadata for.
+  local gap='UnsupportedFeatureError|ExceptionInInitializerError|NoClassDefFoundError'
+  if grep -qE "$gap" "$app_log"; then
+    echo "  ✗ The binary's output holds a native-image error:"
+    grep -m 3 -E "$gap|^Caused by" "$app_log" | sed 's/^/    /'
     if [ "$outcome" = "PASS" ]; then
-      detail="UnsupportedFeatureError in the binary's output"
+      detail="native-image error in the binary's output"
     else
-      detail="$detail; UnsupportedFeatureError in the binary's output"
+      detail="$detail; native-image error in the binary's output"
     fi
     outcome="FAIL"
   else
-    echo "  ✓ No UnsupportedFeatureError in the binary's output (startup, requests, shutdown)."
+    echo "  ✓ No native-image error in the binary's output (startup, requests, shutdown)."
   fi
   record "$fw" "$outcome" "$detail"
 }

@@ -134,7 +134,7 @@ The repository also holds tests that the chapters name but do not list, most of 
 
 You need:
 
-- **JDK 25.** Gradle provisions the toolchain for the build, but `gradle init` and the wrapper need a JDK to start.
+- **JDK 25**, update 25.0.3 or later: on an earlier update a virtual thread can wake late from a timed wait. Gradle provisions the toolchain for the build, but `gradle init` and the wrapper need a JDK to start.
 - **Gradle 9**, installed on your machine, for the one-off `gradle init` below; every later command runs the project's own wrapper, `./gradlew` (Gradle 9.9.3 in the demo).
 - **Docker** with Docker Compose, for PostgreSQL from Step 5 on and, from Chapter 13, RabbitMQ and the whole stack.
 - **git**, for the parts you take from the demo's repository (see *What you write and what you copy* above).

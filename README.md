@@ -34,9 +34,9 @@ All domain logic is framework-agnostic. The three application modules (Spring Bo
 
 ## Prerequisites
 
-- Java 25 (with `--enable-preview`). On JDK 25 the Graal JIT is not supported with StreamRune: a GraalVM JDK must run with `-XX:-UseJVMCICompiler` (StreamRune's production guide, "Supported JVMs"). The build gives it (after `-XX:+UnlockExperimentalVMOptions`, so that every JDK 25 HotSpot build we ran accepts it) to every JVM that runs the applications or their tests — tests, `bootRun`, `run`, `quarkusDev` — so add it yourself only to a JVM you start on a GraalVM JDK outside Gradle, such as `java -jar` or an IDE run configuration
+- Java 25, update 25.0.3 or later (with `--enable-preview`): on an earlier update a virtual thread can wake late from a timed wait ([JDK-8370887](https://bugs.openjdk.org/browse/JDK-8370887)), and a subscription can stand still without an error. On JDK 25 the Graal JIT is not supported with StreamRune: a GraalVM JDK must run with `-XX:-UseJVMCICompiler` (StreamRune's production guide, "Supported JVMs"). The build gives it (after `-XX:+UnlockExperimentalVMOptions`, so that every JDK 25 HotSpot build we ran accepts it) to every JVM that runs the applications or their tests — tests, `bootRun`, `run`, `quarkusDev` — so add it yourself only to a JVM you start on a GraalVM JDK outside Gradle, such as `java -jar` or an IDE run configuration
 - Docker (for PostgreSQL, RabbitMQ and the full-stack demo). The demo runs PostgreSQL 17 — the oldest version StreamRune supports (it requires 17 or newer and refuses an older server at startup)
-- GraalVM CE 25.0.1 (for native builds only)
+- GraalVM CE 25.5.5.0.3, based on JDK 25.0.5 (for native builds only)
 - Nothing of the framework itself: the build downloads the StreamRune release that `gradle/libs.versions.toml` names from Maven Central
 - Python 3.10 or later as `python3` on the `PATH` (`./gradlew test`, `build` and `quickCheck` run the soak harness's unit tests with it; the soak test itself, [docs/soak.md](docs/soak.md), needs it too)
 
@@ -314,23 +314,13 @@ A step-by-step tutorial (17 chapters) is in `docs/tutorial/`. It builds the Spri
 
 All three apps and the notifications service support GraalVM native compilation for sub-second startup (~0.2s for the apps).
 
-**GraalVM installation.** The Spring and Micronaut builds use native-build-tools, which refuses its
-default reachability-metadata repository when the GraalVM installation has no
-`lib/svm/schemas/reachability-metadata-schema.json` (*"…provides a reachability-metadata schema,
-but your GraalVM installation … does not"*). GraalVM CE 25.0.1 has none. Use a GraalVM that ships
-the schema, or point the build at a copy of the repository without its schema file — the failed
-build has already downloaded it to the directory the message names:
-
-```bash
-cp -R ~/.gradle/native-build-tools/repositories/<hash>/exploded /tmp/metadata-repo
-rm /tmp/metadata-repo/schemas/reachability-metadata-schema-v*.json
-export ORG_GRADLE_PROJECT_graalvmMetadataRepository=/tmp/metadata-repo   # or -PgraalvmMetadataRepository=…
-```
-
-The smoke script's builds pick the variable up. The Quarkus build does not use native-build-tools
-and needs none of this. The CI job (`.github/workflows/native-image-smoke-test.yml`) builds the three
-images with GraalVM CE 25.0.1 and gives the Spring and Micronaut builds such a copy: version 1.0.23 of
-the repository, the one native-build-tools 1.1.20 downloads by default.
+**GraalVM installation.** Build with a GraalVM based on JDK 25.0.3 or later. The CI job
+(`.github/workflows/native-image-smoke-test.yml`) uses GraalVM CE 25.5.5.0.3, based on JDK 25.0.5. An
+image contains the timers of the JDK it is built with, and before 25.0.3 a virtual thread can wake
+late from a timed wait ([JDK-8370887](https://bugs.openjdk.org/browse/JDK-8370887)). In our
+runs of the smoke test, extended with a longer polling interval, the Micronaut image built with
+GraalVM CE 25.0.1 failed 3 of 10 times, because a subscription or the lease renewal stood still. The
+image built with 25.5.5.0.3 passed 20 of 20.
 
 ```bash
 # Requires running Postgres (AOT processing needs a live DataSource)
@@ -361,7 +351,7 @@ reads the saga origin in an event's metadata: without it the replies to the saga
 reach no saga. After the checks the script stops the binary with
 SIGTERM, waits for it to exit and prints its output (kept in
 `build/native-smoke-<framework>-app.log`). The run fails if that output holds a GraalVM
-`UnsupportedFeatureError`, shutdown included.
+`UnsupportedFeatureError` or a class that did not initialize, shutdown included.
 
 The Quarkus app builds and runs the same way:
 
@@ -415,6 +405,13 @@ direct buffer above 1 MiB, and every pooled chunk when an event loop exits, thro
 binary answered the 1.5 MiB request with 500, threw `UnsupportedFeatureError: Support for
 Arena.ofShared is not active` from six event-loop threads at shutdown, and never freed those buffers.
 Your own Micronaut native build needs the option too (see the GraalVM Native Image section of StreamRune's Quickstart).
+
+Three Netty classes read their own methods reflectively in their static initializers:
+`ReferenceCountUtil`, `AbstractByteBufAllocator` and `AdvancedLeakAwareByteBuf`. The app registers
+those methods in a file of their own, `micronaut-app-netty/reachability-metadata.json` next to the
+`micronaut-app` directory. Without the entry for `ReferenceCountUtil` the
+class does not initialize in the image, and the server logs an `ERROR` with a
+`NoClassDefFoundError` for the requests it reads.
 
 The notifications service, a Quarkus application on one SQLite file:
 
