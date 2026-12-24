@@ -407,8 +407,9 @@ Arena.ofShared is not active` from six event-loop threads at shutdown, and never
 Your own Micronaut native build needs the option too (see the GraalVM Native Image section of StreamRune's Quickstart).
 
 Three Netty classes read their own methods reflectively in their static initializers:
-`ReferenceCountUtil`, `AbstractByteBufAllocator` and `AdvancedLeakAwareByteBuf`. The app's
-`reachability-metadata.json` registers those methods. Without the entry for `ReferenceCountUtil` the
+`ReferenceCountUtil`, `AbstractByteBufAllocator` and `AdvancedLeakAwareByteBuf`. The app registers
+those methods in a file of their own, `micronaut-app-netty/reachability-metadata.json` next to the
+`micronaut-app` directory. Without the entry for `ReferenceCountUtil` the
 class does not initialize in the image, and the server logs an `ERROR` with a
 `NoClassDefFoundError` for the requests it reads.
 

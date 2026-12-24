@@ -9,9 +9,6 @@
     { "type": "org.streamrune.ecommerce.domain.order.OrderEvent" },
     { "type": "org.streamrune.ecommerce.domain.customer.CustomerEvent" },
     { "type": "org.streamrune.ecommerce.domain.payment.PaymentEvent" },
-    { "type": "org.streamrune.ecommerce.domain.inventory.InventoryEvent" },
-    { "type": "io.netty.util.ReferenceCountUtil", "allDeclaredMethods": true },
-    { "type": "io.netty.buffer.AbstractByteBufAllocator", "allDeclaredMethods": true },
-    { "type": "io.netty.buffer.AdvancedLeakAwareByteBuf", "allDeclaredMethods": true }
+    { "type": "org.streamrune.ecommerce.domain.inventory.InventoryEvent" }
   ]
 }

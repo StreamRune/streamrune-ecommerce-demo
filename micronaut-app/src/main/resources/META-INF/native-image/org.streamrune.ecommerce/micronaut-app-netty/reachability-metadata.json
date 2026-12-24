@@ -1,0 +1,7 @@
+{
+  "reflection": [
+    { "type": "io.netty.util.ReferenceCountUtil", "allDeclaredMethods": true },
+    { "type": "io.netty.buffer.AbstractByteBufAllocator", "allDeclaredMethods": true },
+    { "type": "io.netty.buffer.AdvancedLeakAwareByteBuf", "allDeclaredMethods": true }
+  ]
+}

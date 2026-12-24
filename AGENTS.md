@@ -218,7 +218,8 @@ In `frontend/`, after `npm ci`:
 - **Native images.** Build them with a GraalVM based on JDK 25.0.3 or later (CI uses GraalVM CE
   25.5.5.0.3, based on 25.0.5): an image contains the timers of the JDK it is built with, and on an
   earlier update a virtual thread can wake late from a timed wait. A class that Netty or another
-  library reads reflectively in its static initializer needs an entry in the application's
-  `reachability-metadata.json`; the smoke script fails on a class that does not initialize.
+  library reads reflectively in its static initializer needs an entry in a
+  `reachability-metadata.json` of its own (Micronaut's is in `micronaut-app-netty/`; the one in
+  `micronaut-app/` lists sealed types only); the smoke script fails on a class that does not initialize.
 - **Testcontainers without Docker.** The suites of the applications and the notifications service
   fail without a running Docker daemon; nothing skips them.
