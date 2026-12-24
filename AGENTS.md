@@ -37,7 +37,7 @@ Where each topic is written down:
 uncommitted setup (CONTRIBUTING.md, "Trying an unreleased framework change").
 
 The build uses a Java 25 toolchain that Gradle finds among the installed JDKs and does not download,
-so install a JDK 25 first (GraalVM CE 25.0.1 builds the native images). Every module compiles, and
+so install a JDK 25 first (GraalVM CE 25.5.5.0.3 builds the native images). Every module compiles, and
 runs its tests, with `--enable-preview`.
 
 | Command | What it runs | Typical wall time |
@@ -215,8 +215,10 @@ In `frontend/`, after `npm ci`:
 - **The Compose images copy what the build made**: the backend's JAR (`bootJar`) and the
   notifications service's Quarkus application (`quarkusBuild`). Run both again before
   `docker compose up --build` whenever the code changes.
-- **Native images.** GraalVM CE 25.0.1 lacks the reachability-metadata schema that native-build-tools
-  expects for the Spring and Micronaut builds; the README's "GraalVM Native Image" section shows the
-  way around it.
+- **Native images.** Build them with a GraalVM based on JDK 25.0.3 or later (CI uses GraalVM CE
+  25.5.5.0.3, based on 25.0.5): an image contains the timers of the JDK it is built with, and on an
+  earlier update a virtual thread can wake late from a timed wait. A class that Netty or another
+  library reads reflectively in its static initializer needs an entry in the application's
+  `reachability-metadata.json`; the smoke script fails on a class that does not initialize.
 - **Testcontainers without Docker.** The suites of the applications and the notifications service
   fail without a running Docker daemon; nothing skips them.

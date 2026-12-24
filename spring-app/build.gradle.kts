@@ -11,14 +11,6 @@ graalvmNative {
             sharedLibrary.set(false)
         }
     }
-    // native-build-tools refuses its default reachability-metadata repository when the GraalVM
-    // installation has no lib/svm/schemas/reachability-metadata-schema.json (GraalVM CE 25.0.1 has
-    // none). -PgraalvmMetadataRepository=<dir> (or ORG_GRADLE_PROJECT_graalvmMetadataRepository)
-    // points it at another copy of that repository, e.g. one without its
-    // schemas/reachability-metadata-schema-v*.json — see README, "GraalVM Native Image".
-    providers.gradleProperty("graalvmMetadataRepository").orNull?.let { repository ->
-        metadataRepository { uri(file(repository)) }
-    }
 }
 
 // NOTE: do NOT disable the `jar` task. Spring Boot 4's AOT/native integration puts
