@@ -2397,7 +2397,7 @@ EXPOSE 8090
 ENTRYPOINT ["java", "--enable-preview", "--enable-native-access=ALL-UNNAMED", "-jar", "quarkus-run.jar"]
 ```
 
-Compose runs the service on the JVM. The same code builds into a native image (the README's "GraalVM Native Image" section), which starts in about a second; that build takes minutes, too long for every `docker compose build`.
+Compose runs the service on the JVM. The same code builds into a native image (the README's "GraalVM Native Image" section), which starts in about half a second; that build takes minutes, too long for every `docker compose build`.
 
 **5g. Add the broker, the backend and the notifications service to the Compose file.** The backend runs from the JAR that `bootJar` builds, in a container of its own.
 

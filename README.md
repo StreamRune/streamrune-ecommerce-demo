@@ -287,7 +287,7 @@ Measured on an Apple M1 Max (macOS, 64 GB) with the broker running, on an empty 
 | Run | Start (Quarkus' "started in") | Resident memory after start |
 |-----|-------------------------------|-----------------------------|
 | JVM, `java --enable-preview --enable-native-access=ALL-UNNAMED -jar build/quarkus-app/quarkus-run.jar` (Temurin 25.0.5, default heap) | 1.4 to 1.8 s | 190 to 230 MB |
-| Native image (GraalVM CE 25.0.1), six starts of the smoke test | 0.7 to 1.1 s | 97 to 98 MB |
+| Native image (GraalVM CE 25.5.5.0.3), six starts of the smoke test | 0.3 to 0.5 s | 65 to 71 MB |
 
 SQLite fits because the service is one process with its own data. With more than one instance, a
 service that must stay up when one instance fails, other processes that read the data, or writes
@@ -312,7 +312,7 @@ A step-by-step tutorial (17 chapters) is in `docs/tutorial/`. It builds the Spri
 
 ## GraalVM Native Image
 
-All three apps and the notifications service support GraalVM native compilation for sub-second startup (~0.2s for the apps).
+All three apps and the notifications service support GraalVM native compilation for sub-second startup.
 
 **GraalVM installation.** Build with a GraalVM based on JDK 25.0.3 or later. The CI job
 (`.github/workflows/native-image-smoke-test.yml`) uses GraalVM CE 25.5.5.0.3, based on JDK 25.0.5. An
