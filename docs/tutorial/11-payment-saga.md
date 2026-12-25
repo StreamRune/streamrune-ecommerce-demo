@@ -5736,6 +5736,19 @@ synchronized void stop() {
 
 Quarkus fires no `ShutdownEvent` when a start is refused (the saga parallelism check, say), yet it still shuts the container down. So the Quarkus lifecycle stops what it started from three places: the `ShutdownEvent`, the container's `@BeforeDestroyed(ApplicationScoped.class)` event, which comes before the `DataSource` is destroyed so the subscriptions still resign their leases, and `@PreDestroy` as the fallback. `stop()` runs once; the later calls do nothing. Both observers carry `@Priority(Interceptor.Priority.APPLICATION)` on the event parameter, which runs them before the framework's own lifecycle observers, which run at a later priority: the subscriptions stop while their leases are held and the command bus is open, and only then does the framework close the shared leadership and the bus.
 
+Micronaut publishes a `ShutdownEvent` of its own when the application context closes, before it destroys the first bean. The Micronaut lifecycle closes the same components in the same order in one listener of that event:
+
+```java
+@EventListener
+void onShutdown(ShutdownEvent event) {
+  closeQuietly(deadLetterRetryRunner, "DeadLetterRetryRunner");
+  closeQuietly(orderShipmentSubscription, "order-shipment subscription");
+  // ... and the rest in the order of stop() above
+}
+```
+
+The framework stops its runners, the leadership and the command bus on the same event, after the listeners of the application. Do not use `@PreDestroy` for this in Micronaut. Such a method runs after the framework has closed the leadership and the bus. Until then the subscriptions go on without their leases, and the bus refuses their commands. The connection pool may be closed by then as well. `SubscriptionLeasesOnStopIT` closes the app and checks two things: the saga's subscription stops before the leadership does, and no lease is left, so the next start leads at once.
+
 The Quarkus producer of the timeout runner:
 
 ```java

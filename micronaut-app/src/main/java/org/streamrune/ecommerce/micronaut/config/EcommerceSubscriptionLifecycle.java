@@ -1,17 +1,17 @@
 package org.streamrune.ecommerce.micronaut.config;
 
 import io.micronaut.context.event.ApplicationEventListener;
+import io.micronaut.context.event.ShutdownEvent;
 import io.micronaut.context.event.StartupEvent;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.order.Ordered;
-import jakarta.annotation.PreDestroy;
+import io.micronaut.runtime.event.annotation.EventListener;
 import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.projection.OffsetStore;
 import org.streamrune.core.subscription.AppendSignal;
-import org.streamrune.core.subscription.EventListener;
 import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
@@ -36,7 +36,7 @@ import org.streamrune.runtime.SubscriptionHealthContributor;
  * OrderFulfillmentSaga} or {@link PaymentProcessManager}), so they cannot be auto-started by {@link
  * org.streamrune.micronaut.StreamRuneLifecycle}. This bean mirrors the Spring wiring in {@code
  * StreamRuneConfig}: build a {@link PollingEventSubscription}, call {@code start()}, and stop it on
- * shutdown.
+ * {@link ShutdownEvent}.
  *
  * <p>The saga runner itself is a bean ({@code StreamRuneFactory#orderFulfillmentSagaRunner}), so
  * that the framework starts its compensation retry sweeper and arms its key-age guard; this bean
@@ -208,8 +208,15 @@ public class EcommerceSubscriptionLifecycle
     LOG.info("StreamRune: started the demo's DeadLetterRetryRunner");
   }
 
-  @PreDestroy
-  public void close() {
+  /**
+   * Micronaut publishes {@link ShutdownEvent} before it destroys the first bean, so the connection
+   * pool is still open and every subscription gives its lease back: the next start, or another
+   * backend, leads at once. The framework stops its own runners, the leadership and the command bus
+   * after the listeners of the application. A {@code @PreDestroy} method would run after that: the
+   * subscriptions would go on without their leases, and their commands would be refused.
+   */
+  @EventListener
+  void onShutdown(ShutdownEvent event) {
     closeQuietly(deadLetterRetryRunner, "DeadLetterRetryRunner");
     closeQuietly(orderShipmentSubscription, "order-shipment subscription");
     orderShipmentSubscription = null;
@@ -225,7 +232,8 @@ public class EcommerceSubscriptionLifecycle
   }
 
   /** A started subscription that feeds the listener under a lease named after the subscription. */
-  private PollingEventSubscription processManagerSubscription(String name, EventListener listener) {
+  private PollingEventSubscription processManagerSubscription(
+      String name, org.streamrune.core.subscription.EventListener listener) {
     PollingEventSubscription subscription =
         PollingEventSubscription.builder()
             .subscriptionName(SubscriptionName.of(name))
