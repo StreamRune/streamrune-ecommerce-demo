@@ -3,6 +3,10 @@ package org.streamrune.ecommerce.domain.inventory;
 import org.streamrune.core.DomainEvent;
 
 public sealed interface InventoryEvent extends DomainEvent {
+
+  /** The product whose stock the event is about. */
+  String productId();
+
   record StockReserved(String productId, String orderId, int quantity, int availableAfter)
       implements InventoryEvent {}
 

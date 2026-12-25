@@ -52,16 +52,19 @@ public record InventoryView(
     String productId, String productName, int available, int reserved, int committed) {}
 ```
 
-and `projections/src/main/java/org/streamrune/ecommerce/projections/InventoryProjection.java`, which follows the pattern of `ProductProjection` and `OrderProjection`:
+and `projections/src/main/java/org/streamrune/ecommerce/projections/InventoryProjection.java`, which reads the same way as `ProductProjection` and `OrderProjection` and differs in how it reaches its rows:
 
 ```java
 package org.streamrune.ecommerce.projections;
 
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.projection.BaseProjection;
 import org.streamrune.core.projection.ProjectionRepository;
+import org.streamrune.core.projection.ReadModelRows;
 import org.streamrune.ecommerce.domain.inventory.InventoryEvent;
 import org.streamrune.ecommerce.domain.product.ProductEvent;
 import org.streamrune.ecommerce.queries.dto.InventoryView;
@@ -73,6 +76,11 @@ import org.streamrune.ecommerce.queries.dto.InventoryView;
  * ProductProjection}, it changes only a row whose product it has seen created: the inventory
  * endpoints refuse a product the catalogue does not hold, so its {@code ProductCreated} comes first
  * in the global stream. A refused reservation changes no count.
+ *
+ * <p>An order changes the row of each of its products when it reserves the units and again when it
+ * ships or is cancelled, and a popular product collects such events from many orders. So the
+ * projection loads the rows of a batch once, applies the events to them in memory and writes each
+ * changed row once.
  */
 public class InventoryProjection extends BaseProjection {
 
@@ -82,12 +90,14 @@ public class InventoryProjection extends BaseProjection {
 
   @Override
   public void process(List<EventEnvelope> events) {
+    ReadModelRows<InventoryView> rows = loadRows(changedProducts(events), InventoryView.class);
     for (var envelope : events) {
       switch (envelope.event()) {
         case ProductEvent.ProductCreated e ->
-            save(e.productId(), new InventoryView(e.productId(), e.name(), 0, 0, 0));
+            rows.put(e.productId(), new InventoryView(e.productId(), e.name(), 0, 0, 0));
         case InventoryEvent.StockReserved e ->
             update(
+                rows,
                 e.productId(),
                 v ->
                     new InventoryView(
@@ -98,6 +108,7 @@ public class InventoryProjection extends BaseProjection {
                         v.committed()));
         case InventoryEvent.StockReleased e ->
             update(
+                rows,
                 e.productId(),
                 v ->
                     new InventoryView(
@@ -108,6 +119,7 @@ public class InventoryProjection extends BaseProjection {
                         v.committed()));
         case InventoryEvent.ReservationConfirmed e ->
             update(
+                rows,
                 e.productId(),
                 v ->
                     new InventoryView(
@@ -118,6 +130,7 @@ public class InventoryProjection extends BaseProjection {
                         v.committed() + e.quantity()));
         case InventoryEvent.ShipmentReceived e ->
             update(
+                rows,
                 e.productId(),
                 v ->
                     new InventoryView(
@@ -128,6 +141,7 @@ public class InventoryProjection extends BaseProjection {
                         v.committed()));
         case InventoryEvent.InventoryAdjusted e ->
             update(
+                rows,
                 e.productId(),
                 v ->
                     new InventoryView(
@@ -139,11 +153,24 @@ public class InventoryProjection extends BaseProjection {
         default -> {}
       }
     }
+    writeRows(rows);
   }
 
-  /** Rewrites the row of a product the projection has seen created. */
-  private void update(String productId, UnaryOperator<InventoryView> change) {
-    findById(productId, InventoryView.class).ifPresent(v -> save(productId, change.apply(v)));
+  /** The products whose inventory the batch changes: the rows it needs. */
+  private static Set<String> changedProducts(List<EventEnvelope> events) {
+    var ids = new LinkedHashSet<String>();
+    for (var envelope : events) {
+      if (envelope.event() instanceof InventoryEvent e) {
+        ids.add(e.productId());
+      }
+    }
+    return ids;
+  }
+
+  /** Changes the row of a product the projection has seen created. */
+  private static void update(
+      ReadModelRows<InventoryView> rows, String productId, UnaryOperator<InventoryView> change) {
+    rows.get(productId).ifPresent(v -> rows.put(productId, change.apply(v)));
   }
 
   public InventoryView get(String productId) {
@@ -155,6 +182,10 @@ public class InventoryProjection extends BaseProjection {
   }
 }
 ```
+
+**One read and one write per batch.** A projection receives its events in batches. `ProductProjection` and `OrderProjection` read and write one row for each event. That is the simplest form, and the one to start with. The inventory has a reason to do more. Every line of every order reserves stock and then confirms or releases it, and orders share products, so a batch often holds many events of one row. `loadRows(ids, type)` of `BaseProjection` reads all rows of the batch with one call and returns them as `ReadModelRows`. The projection applies the events to these rows in order: `rows.get(id)` answers with what the batch has made of the row so far, and `rows.put(id, value)` changes it. Neither calls the database. `writeRows(rows)` then writes each changed row once. The three calls run in the transaction of the batch, like `findById` and `save` do, so the rows and the checkpoint still commit together.
+
+`rows.get(id)` refuses an id the batch did not load, so a forgotten id fails the first test that touches it. `changedProducts` collects the ids from every `InventoryEvent`. A `ProductCreated` needs no read, because `put` sets the row whatever was there. The framework's guide explains the bulk methods under [Reading and writing a batch at once](https://github.com/StreamRune/streamrune/blob/main/docs/guide/read-model-stores.md#reading-and-writing-a-batch-at-once).
 
 The projection applies each event's own quantity: `StockReserved` and `StockReleased` carry the order's quantity, and `ReservationConfirmed` carries the quantity that order reserved, not the product's whole reserved pool, so the counters stay right while several orders hold stock at one product.
 
