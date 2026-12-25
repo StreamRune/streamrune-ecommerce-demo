@@ -29,6 +29,7 @@ import org.streamrune.core.projection.BaseProjection;
 import org.streamrune.core.projection.CheckpointTarget;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.AggregateId;
@@ -223,6 +224,7 @@ class ProjectionDeliveryModeWiringTest {
                             new StreamRuneConfig().eventTypeRegistry(), new InMemoryCryptoEngine()),
                         unopenedPostgresStore(processor),
                         defaultProperties(),
+                        AppendSignal.NOOP,
                         new ProductProjection("products".equals(name) ? other : processor),
                         new OrderProjection("orders".equals(name) ? other : processor),
                         new CustomerProjection("customers".equals(name) ? other : processor),

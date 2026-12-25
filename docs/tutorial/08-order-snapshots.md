@@ -1451,6 +1451,7 @@ public MultiProjectionRunner projectionRunner(
     EventStore eventStore,
     @Qualifier("streamRuneDefaultReadModelStore") ReadModelStore readModelStore,
     StreamRuneProperties properties,
+    AppendSignal appendSignal,
     ProductProjection productProjection,
     OrderProjection orderProjection,
     CustomerProjection customerProjection,
@@ -1459,6 +1460,7 @@ public MultiProjectionRunner projectionRunner(
       MultiProjectionRunner.builder()
           .eventStore(eventStore)
           .subscriptionConfig(projectionPolling(properties))
+          .appendSignal(appendSignal)
           // Every TRANSACTIONAL_LOCAL registration below reads its checkpoint from, and commits
           // its read-model write and its checkpoint in ONE transaction through, the read-model
           // store's pair.
@@ -1508,6 +1510,7 @@ import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.ProjectionName;
@@ -1734,7 +1737,7 @@ public class StreamRuneConfig {
   }
 
   /**
-   * How often each projection reads the event store for new events: {@code
+   * How long a projection waits for an append before it reads the event store anyway: {@code
    * streamrune.polling-interval} plus up to {@code streamrune.polling-jitter} of jitter, five
    * seconds and one second unless configured. They are the two properties the framework's own
    * projection runner reads in the Quarkus and Micronaut apps; this app builds its runner itself,
@@ -1749,6 +1752,7 @@ public class StreamRuneConfig {
       EventStore eventStore,
       @Qualifier("streamRuneDefaultReadModelStore") ReadModelStore readModelStore,
       StreamRuneProperties properties,
+      AppendSignal appendSignal,
       ProductProjection productProjection,
       OrderProjection orderProjection,
       CustomerProjection customerProjection,
@@ -1757,6 +1761,7 @@ public class StreamRuneConfig {
         MultiProjectionRunner.builder()
             .eventStore(eventStore)
             .subscriptionConfig(projectionPolling(properties))
+            .appendSignal(appendSignal)
             // Every TRANSACTIONAL_LOCAL registration below reads its checkpoint from, and commits
             // its read-model write and its checkpoint in ONE transaction through, the read-model
             // store's pair.
@@ -1911,7 +1916,7 @@ curl -X POST http://localhost:8080/api/orders/order-2/ship
 
 The second `curl` returns `400 Bad Request` with a message like `Can only ship CONFIRMED orders, current status: CREATED`. The state machine guard fired in `decide` before any event was written.
 
-**Read the order list a page at a time.** Two orders exist now, `order-1` and `order-2` (the order of `p-nobody` was refused). The read model follows the event store by a poll of the projection, so wait a few seconds, until `GET /api/orders` holds both:
+**Read the order list a page at a time.** Two orders exist now, `order-1` and `order-2` (the order of `p-nobody` was refused). The read model follows the event store a moment later (Chapter 5), so repeat the request until `GET /api/orders` holds both:
 
 ```bash
 curl "http://localhost:8080/api/orders?size=1"

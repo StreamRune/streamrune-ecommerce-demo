@@ -326,12 +326,14 @@ public MultiProjectionRunner projectionRunner(
     EventStore eventStore,
     @Qualifier("streamRuneDefaultReadModelStore") ReadModelStore readModelStore,
     StreamRuneProperties properties,
+    AppendSignal appendSignal,
     ProductProjection productProjection,
     CacheInvalidator cacheInvalidator) {
   var runner =
       MultiProjectionRunner.builder()
           .eventStore(eventStore)
           .subscriptionConfig(projectionPolling(properties))
+          .appendSignal(appendSignal)
           // Every TRANSACTIONAL_LOCAL registration below reads its checkpoint from, and commits
           // its read-model write and its checkpoint in ONE transaction through, the read-model
           // store's pair.
@@ -347,7 +349,9 @@ public MultiProjectionRunner projectionRunner(
 }
 ```
 
-`projectionPolling(properties)` says how often each projection reads the event store for new events. Add the helper next to the bean (it uses `org.streamrune.core.subscription.SubscriptionConfig` and `org.streamrune.spring.StreamRuneProperties`):
+`appendSignal(appendSignal)` tells each projection when to read. `AppendSignal` (`org.streamrune.core.subscription`) is a bean of the framework. On PostgreSQL the event store sends a `NOTIFY` when it stores an event, and the bean listens for it on one connection of its own. Each projection waits on the bean and reads the event store when an event is appended.
+
+`projectionPolling(properties)` says how long a projection waits before it reads the event store anyway. Add the helper next to the bean (it uses `org.streamrune.core.subscription.SubscriptionConfig` and `org.streamrune.spring.StreamRuneProperties`):
 
 ```java
 private static SubscriptionConfig projectionPolling(StreamRuneProperties properties) {
@@ -355,7 +359,7 @@ private static SubscriptionConfig projectionPolling(StreamRuneProperties propert
 }
 ```
 
-`StreamRuneProperties` is the framework's bean for the `streamrune.*` block of `application.yml`. Its `streamrune.polling-interval` and `streamrune.polling-jitter` default to five seconds and one second, so a read model follows the event store by up to about six seconds: every "wait for the projection" in this tutorial is that interval. The framework reads the two properties itself where it builds the runner (the Quarkus and Micronaut apps); here you build the runner, so you hand them over. The demo's integration tests set `streamrune.polling-interval=500ms` to keep their waits short.
+`StreamRuneProperties` is the framework's bean for the `streamrune.*` block of `application.yml`. Its `streamrune.polling-interval` and `streamrune.polling-jitter` default to five seconds and one second, so a projection reads at the latest after about six seconds. With the append signal a read model is usually up to date a fraction of a second after a command. PostgreSQL does not guarantee that a notification arrives, for example when the connection breaks, and then the interval applies. So "wait for the projection" in this tutorial means a moment, and at worst these six seconds. Where the framework builds the runner (the Quarkus and Micronaut apps), it reads the two properties and passes the signal itself. Here you build the runner, so you hand them over. The demo's integration tests set `streamrune.polling-interval=500ms` to keep their waits short.
 
 Each registration names the pair it reads its checkpoint from and commits through: `readModelStore.checkpointTarget()` is the store's `readmodel_checkpoint` together with its `JdbcProjectionRepository` as the processor. That five-argument `register(...)` also takes the error strategy: `ProjectionErrorStrategy.HALT` stops the projection on a batch that keeps failing (Chapter 14 introduces the others). The shorter `register(...)` forms take no target and read and commit through a runner-wide `offsetStore(...)` + `atomicProcessor(...)` pair, which this runner does not set: every registration names its own. `@Qualifier("streamRuneDefaultReadModelStore")` asks for the store by its bean name. The store itself is named `postgres` (`ReadModelStore.name()`, the name a projection's health block reports), but the Spring integration registers the default store as a bean called `streamRuneDefaultReadModelStore`, and the qualifier matches the bean name, not the store name. The bean is a `@Fallback`, so with this single store an unqualified `ReadModelStore` parameter would resolve too; the demo names it anyway, so that the choice stays explicit and the runner keeps this store if a second one is ever added.
 
@@ -393,6 +397,7 @@ import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.types.AggregateId;
 import org.streamrune.core.types.ProjectionName;
@@ -487,7 +492,7 @@ public class StreamRuneConfig {
   }
 
   /**
-   * How often each projection reads the event store for new events: {@code
+   * How long a projection waits for an append before it reads the event store anyway: {@code
    * streamrune.polling-interval} plus up to {@code streamrune.polling-jitter} of jitter, five
    * seconds and one second unless configured. They are the two properties the framework's own
    * projection runner reads in the Quarkus and Micronaut apps; this app builds its runner itself,
@@ -502,12 +507,14 @@ public class StreamRuneConfig {
       EventStore eventStore,
       @Qualifier("streamRuneDefaultReadModelStore") ReadModelStore readModelStore,
       StreamRuneProperties properties,
+      AppendSignal appendSignal,
       ProductProjection productProjection,
       CacheInvalidator cacheInvalidator) {
     var runner =
         MultiProjectionRunner.builder()
             .eventStore(eventStore)
             .subscriptionConfig(projectionPolling(properties))
+            .appendSignal(appendSignal)
             // Every TRANSACTIONAL_LOCAL registration below reads its checkpoint from, and commits
             // its read-model write and its checkpoint in ONE transaction through, the read-model
             // store's pair.

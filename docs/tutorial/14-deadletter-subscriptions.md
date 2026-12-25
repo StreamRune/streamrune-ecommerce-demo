@@ -1457,6 +1457,8 @@ import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
@@ -1906,7 +1908,7 @@ public class StreamRuneConfig {
   }
 
   /**
-   * How often each projection reads the event store for new events: {@code
+   * How long a projection waits for an append before it reads the event store anyway: {@code
    * streamrune.polling-interval} plus up to {@code streamrune.polling-jitter} of jitter, five
    * seconds and one second unless configured. They are the two properties the framework's own
    * projection runner reads in the Quarkus and Micronaut apps; this app builds its runner itself,
@@ -1929,6 +1931,10 @@ public class StreamRuneConfig {
    * readModelStore.checkpointTarget()}, the pair of the two; the startup check verifies that every
    * {@code TRANSACTIONAL_LOCAL} projection writes to that store's repository, and each one does.
    *
+   * <p>{@code appendSignal(...)} wakes the projections when an event is appended. The bean is the
+   * framework's: on PostgreSQL it listens for the event store's {@code NOTIFY}. A projection then
+   * reads at once, and its polling interval covers a notification that got lost.
+   *
    * <p>{@code leadership(...)} gives each projection a lease named after it, the name it is
    * registered under: with more than one backend on the database one of them reads the events and
    * writes the projection's read model, and the others stand by. {@code healthContributor(...)}
@@ -1940,6 +1946,7 @@ public class StreamRuneConfig {
       EventStore eventStore,
       @Qualifier("streamRuneDefaultReadModelStore") ReadModelStore readModelStore,
       StreamRuneProperties properties,
+      AppendSignal appendSignal,
       ProductProjection productProjection,
       OrderProjection orderProjection,
       CustomerProjection customerProjection,
@@ -1951,6 +1958,7 @@ public class StreamRuneConfig {
         MultiProjectionRunner.builder()
             .eventStore(eventStore)
             .subscriptionConfig(projectionPolling(properties))
+            .appendSignal(appendSignal)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
             // Every TRANSACTIONAL_LOCAL registration below reads its checkpoint from, and commits
@@ -2229,12 +2237,19 @@ public class StreamRuneConfig {
    * {@code subscription.order-fulfillment-saga}, with its {@code role}: {@code LEADING} or {@code
    * STANDBY}.
    *
-   * <p>Uses a 500 ms polling interval (matching the Quarkus/Micronaut wiring) so that the
-   * multi-step saga chain (OrderPlaced → payment → stock → ConfirmOrder) completes well within the
-   * 15-second window that integration tests await for {@code CONFIRMED}; the interval also spaces a
-   * standby's attempts to take the lease. It depends on {@link #orderFulfillmentTimeoutRunner}, so
-   * it is closed before that runner stops: a runner that stops while this backend leads logs a
-   * warning, and closing the subscription first ends the lead.
+   * <p>{@code startAt(BEGINNING)} says where the saga begins on a database it has never run on: at
+   * the first event. Every order of this shop is the saga's to fulfill, also one stored before the
+   * saga first started. The framework asks for this decision, because a saga that begins on history
+   * sends commands for every past event.
+   *
+   * <p>An append wakes this subscription too: the framework hands its {@code AppendSignal} to every
+   * {@code SagaRunner} bean, and the subscription takes it from the runner. The polling interval of
+   * 500 ms covers a notification that got lost, and it spaces a standby's attempts to take the
+   * lease. The Quarkus and Micronaut apps wire it alike.
+   *
+   * <p>The subscription depends on {@link #orderFulfillmentTimeoutRunner}, so it is closed before
+   * that runner stops: a runner that stops while this backend leads logs a warning, and closing the
+   * subscription first ends the lead.
    */
   @Bean(destroyMethod = "close")
   @DependsOn("orderFulfillmentTimeoutRunner")
@@ -2250,6 +2265,7 @@ public class StreamRuneConfig {
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
             .sagaRunner(orderFulfillmentSagaRunner)
+            .startAt(StartPosition.BEGINNING)
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
             .build();
     subscription.start();
@@ -2277,13 +2293,15 @@ public class StreamRuneConfig {
    * payments, and the others stand by. {@code healthContributor(...)} lists it in the health
    * details with its {@code role}.
    *
-   * <p>Uses a 500 ms polling interval (matching the Quarkus/Micronaut wiring) so that the payment
-   * capture leg of the saga completes promptly.
+   * <p>{@code appendSignal(...)} wakes the subscription when an event is appended, so a payment is
+   * captured promptly. The polling interval of 500 ms covers a notification that got lost, and it
+   * spaces a standby's attempts to take the lease. The Quarkus and Micronaut apps wire it alike.
    */
   @Bean(destroyMethod = "close")
   public PollingEventSubscription paymentProcessSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       PaymentProcessManager paymentProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health) {
@@ -2293,6 +2311,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(paymentProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
@@ -2329,6 +2348,7 @@ public class StreamRuneConfig {
   public PollingEventSubscription orderCancellationSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       OrderCancellationProcessManager orderCancellationProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health) {
@@ -2339,6 +2359,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(orderCancellationProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
@@ -2363,6 +2384,7 @@ public class StreamRuneConfig {
   public PollingEventSubscription orderShipmentSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       OrderShipmentProcessManager orderShipmentProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health) {
@@ -2372,6 +2394,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(orderShipmentProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))

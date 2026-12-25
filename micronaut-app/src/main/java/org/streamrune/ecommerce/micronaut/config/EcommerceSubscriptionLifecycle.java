@@ -10,7 +10,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.projection.OffsetStore;
+import org.streamrune.core.subscription.AppendSignal;
 import org.streamrune.core.subscription.EventListener;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -55,6 +57,14 @@ import org.streamrune.runtime.SubscriptionHealthContributor;
  * subscription also takes the integration's {@link StreamRuneTracing} bean, and starts a {@code
  * subscription/<name>/deliver} span for each batch it delivers.
  *
+ * <p>An append wakes every subscription through the framework's {@link AppendSignal}: this bean
+ * hands it to the process managers' subscriptions, and the saga's takes it from its runner. The
+ * polling interval of 500 ms covers a notification that got lost, and it spaces a standby's
+ * attempts to take the lease. The saga states {@code startAt(BEGINNING)}: on a database it has
+ * never run on it begins at the first event, because every order of this shop is its to fulfill.
+ * The framework asks for this decision, because a saga that begins on history sends commands for
+ * every past event.
+ *
  * <p>It also starts and closes the demo's own {@link DeadLetterRetryRunner} (see {@code
  * StreamRuneFactory#deadLetterRetryRunner}): an application-supplied runner replaces the
  * framework's, and the framework starts only runners it built itself.
@@ -88,6 +98,13 @@ public class EcommerceSubscriptionLifecycle
   private final OrderShipmentProcessManager orderShipmentProcessManager;
   private final DeadLetterRetryRunner deadLetterRetryRunner;
   private final SubscriptionLeadership leadership;
+
+  /**
+   * Wakes the subscriptions when an event is appended. The framework's bean listens for the event
+   * store's {@code NOTIFY}.
+   */
+  private final AppendSignal appendSignal;
+
   private final SubscriptionHealthContributor health;
   private final StreamRuneTracing tracing;
 
@@ -106,6 +123,7 @@ public class EcommerceSubscriptionLifecycle
       OrderShipmentProcessManager orderShipmentProcessManager,
       DeadLetterRetryRunner deadLetterRetryRunner,
       @Nullable SubscriptionLeadership leadership,
+      AppendSignal appendSignal,
       SubscriptionHealthContributor health,
       StreamRuneTracing tracing) {
     this.eventStore = eventStore;
@@ -117,6 +135,7 @@ public class EcommerceSubscriptionLifecycle
     this.orderShipmentProcessManager = orderShipmentProcessManager;
     this.deadLetterRetryRunner = deadLetterRetryRunner;
     this.leadership = leadership != null ? leadership : SubscriptionLeadership.NOOP;
+    this.appendSignal = appendSignal;
     this.health = health;
     this.tracing = tracing;
   }
@@ -147,6 +166,8 @@ public class EcommerceSubscriptionLifecycle
             .config(SubscriptionConfig.pollingOnly(java.time.Duration.ofMillis(500)))
             // Delivers under the saga runner's lease, and takes it.
             .sagaRunner(orderFulfillmentSagaRunner)
+            // Every order of this shop is the saga's to fulfill, from the first event on.
+            .startAt(StartPosition.BEGINNING)
             .healthContributor(health)
             .tracing(tracing)
             .build();
@@ -164,6 +185,7 @@ public class EcommerceSubscriptionLifecycle
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(java.time.Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(paymentProcessManager)
             .leadership(leadership)
             .healthContributor(health)
@@ -210,6 +232,7 @@ public class EcommerceSubscriptionLifecycle
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(java.time.Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(listener)
             .leadership(leadership)
             .healthContributor(health)
