@@ -1,6 +1,6 @@
 [versions]
 # The StreamRune release, from Maven Central.
-streamrune = "1.0.0"
+streamrune = "1.1.0"
 # Frameworks
 spring-boot = "4.2.0"
 spring-dependency-management = "1.1.7"

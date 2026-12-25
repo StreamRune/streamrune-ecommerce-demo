@@ -33,7 +33,7 @@ Where each topic is written down:
 ## 2. Build and test
 
 **The framework comes from Maven Central.** The demo compiles against the StreamRune release
-`gradle/libs.versions.toml` names (`1.0.0`). Trying an unreleased framework change is a local,
+`gradle/libs.versions.toml` names (`1.1.0`). Trying an unreleased framework change is a local,
 uncommitted setup (CONTRIBUTING.md, "Trying an unreleased framework change").
 
 The build uses a Java 25 toolchain that Gradle finds among the installed JDKs and does not download,
