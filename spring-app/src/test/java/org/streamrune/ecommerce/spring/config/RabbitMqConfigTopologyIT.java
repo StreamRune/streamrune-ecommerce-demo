@@ -30,11 +30,11 @@ import org.testcontainers.rabbitmq.RabbitMQContainer;
  * works on a broker where nothing else has declared the exchange, the queue or the binding yet.
  *
  * <p>Spring AMQP declares the topology beans only when its own connection is first opened, and the
- * application may publish before anything opens it. A publish to a missing exchange makes the
- * broker close the publisher's channel, and a channel closed that way is never reopened. The test
- * runs the configuration's publisher bean method directly against a fresh broker, without a Spring
- * context and therefore without Spring AMQP's declarations. The publisher connects on that first
- * publish, and its in-flight horizon is the one the outbox relay validated at startup.
+ * application may publish before anything opens it. Until the exchange exists, no entry can be
+ * delivered. The test runs the configuration's publisher bean method directly against a fresh
+ * broker, without a Spring context and therefore without Spring AMQP's declarations. The publisher
+ * connects on that first publish, and its in-flight horizon is the one the outbox relay validated
+ * at startup.
  */
 @Testcontainers
 class RabbitMqConfigTopologyIT {
@@ -75,6 +75,56 @@ class RabbitMqConfigTopologyIT {
       assertThat(message).as("the published entry waits in the integration queue").isNotNull();
       assertThat(new String(message.getBody(), StandardCharsets.UTF_8)).contains("topology-ord-1");
     }
+  }
+
+  /**
+   * The broker closes the publisher's channel, and leaves its connection open, when a message goes
+   * to an exchange that does not exist. The client's recovery does not reopen such a channel. The
+   * publisher opens a new one, so the entries are delivered once the exchange is back, without a
+   * restart of the application.
+   */
+  @Test
+  void aChannelTheBrokerClosedIsReplaced_soThePublisherDeliversOnceTheExchangeIsBack()
+      throws Exception {
+    ConnectionFactory factory = new ConnectionFactory();
+    factory.setHost(BROKER.getHost());
+    factory.setPort(BROKER.getAmqpPort());
+    factory.setUsername(BROKER.getAdminUsername());
+    factory.setPassword(BROKER.getAdminPassword());
+    RabbitProperties rabbit = new RabbitProperties();
+    rabbit.setHost(BROKER.getHost());
+    rabbit.setPort(BROKER.getAmqpPort());
+    rabbit.setUsername(BROKER.getAdminUsername());
+    rabbit.setPassword(BROKER.getAdminPassword());
+
+    try (LazyRabbitMqOutboxPublisher publisher = new RabbitMqConfig().outboxPublisher(rabbit);
+        Connection admin = factory.newConnection();
+        Channel channel = admin.createChannel()) {
+      publisher.publish(entry("closed-channel-1"));
+
+      channel.exchangeDelete(RabbitMqConfig.EXCHANGE);
+      OutboxEntry refused = entry("closed-channel-2");
+      OutboxPublisher.BatchResult result =
+          publisher.publishBatch(
+              List.of(refused), Instant.now().plusSeconds(30), OutboxEntrySpans.NONE);
+      assertThat(result.confirmed()).as("there is no exchange to publish to").isEmpty();
+
+      RabbitMqConfig.declareTopology(channel);
+      result =
+          publisher.publishBatch(
+              List.of(refused), Instant.now().plusSeconds(30), OutboxEntrySpans.NONE);
+      assertThat(result.failed()).isEmpty();
+      assertThat(result.confirmed()).containsExactly(refused.id());
+      assertThat(channel.queuePurge(RabbitMqConfig.QUEUE).getMessageCount()).isEqualTo(2);
+    }
+  }
+
+  private static OutboxEntry entry(String id) {
+    return OutboxEntry.pending(
+        OutboxEntryId.of(id),
+        "{\"orderId\":\"" + id + "\"}",
+        "OrderConfirmed",
+        StreamId.of(OrderState.TYPE, AggregateId.of(id)));
   }
 
   /**

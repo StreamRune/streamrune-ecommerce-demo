@@ -29,9 +29,9 @@ import org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher;
  * <p>A command's integration events are written to the outbox in the command's own transaction; the
  * relay ({@code OutboxPoller}) hands them to this publisher later. Nothing about a command depends
  * on the broker, so neither does the application's startup: the constructor opens nothing. The
- * first {@link #publishBatch} opens the connection, opens the publisher's channel, declares the
- * topology on it and builds a {@link RabbitMqOutboxPublisher} on that channel, which publishes this
- * batch and every later one.
+ * first {@link #publishBatch} opens the connection, declares the topology on a channel of its own
+ * and builds a {@link RabbitMqOutboxPublisher} on the connection, which publishes this batch and
+ * every later one.
  *
  * <p>While the broker cannot be reached, every entry of a batch fails with a {@link
  * BrokerUnreachableException} and nothing is handed to a broker. {@link #classifyFailure} reports
@@ -47,7 +47,10 @@ import org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher;
  * broker restart or a network failure the client reconnects by itself and reopens the same channel
  * in confirm mode, with the confirm and return listeners the publisher registered, so a later
  * outage needs nothing from this class. Automatic recovery covers a connection that was established
- * once; a first connection that fails is this class's to retry, on the relay's next attempt.
+ * once; a first connection that fails is this class's to retry, on the relay's next attempt. The
+ * broker can also close a channel alone, when a message goes to an exchange that does not exist for
+ * example. No recovery of the client reopens that one; the {@link RabbitMqOutboxPublisher} has the
+ * connection, not a channel, and opens a new channel at its next publish.
  *
  * <p><b>The factory bounds the connect.</b> The relay's publish deadline bounds nothing while the
  * connection opens: the attempt blocks for the factory's connection timeout plus its handshake
@@ -56,7 +59,9 @@ import org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher;
  * 70 s per poll cycle, with the claimed batch {@code IN_PROGRESS} — out of {@code
  * streamrune.outbox.pending} and the outbox listing of {@code PENDING} entries. The apps therefore
  * set {@link #CONNECTION_TIMEOUT} and {@link #HANDSHAKE_TIMEOUT}, 10 s each. A refused connection
- * (no broker listening) fails at once.
+ * (no broker listening) fails at once. Opening a channel and declaring the topology wait for the
+ * broker's answer too, 10 minutes by the client's default, for which the apps set {@link
+ * #CHANNEL_RPC_TIMEOUT}.
  *
  * <p>The in-flight horizon is the one the {@link RabbitMqOutboxPublisher} reports once built — its
  * {@link RabbitMqOutboxPublisher#DEFAULT_PUBLISH_BLOCK_BUDGET default publish-block budget} plus
@@ -72,7 +77,7 @@ import org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher;
  */
 public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoCloseable {
 
-  /** Declares the exchanges, queues and bindings the publisher's channel publishes to. */
+  /** Declares the exchanges, queues and bindings the publisher publishes to. */
   @FunctionalInterface
   public interface Topology {
 
@@ -80,7 +85,7 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
      * Declares the topology on {@code channel}, before the first publish. The declarations must be
      * idempotent: the client's topology recovery repeats them after every reconnect.
      *
-     * @param channel the publisher's channel
+     * @param channel a channel of the publisher's connection
      * @throws IOException if a declaration fails
      */
     void declare(Channel channel) throws IOException;
@@ -88,10 +93,10 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
 
   /**
    * The publisher could not get a channel ready, so nothing of the batch was published: the
-   * connection could not be opened, or, on an open connection, the publisher's channel, a topology
-   * declaration or confirm mode failed; or the publisher is closed. The message names the step that
-   * failed, and the cause is the client's own exception, e.g. {@code java.net.ConnectException:
-   * Connection refused}.
+   * connection could not be opened, or, on an open connection, a channel, a topology declaration or
+   * confirm mode failed; or the publisher is closed. The message names the step that failed, and
+   * the cause is the client's own exception, e.g. {@code java.net.ConnectException: Connection
+   * refused}.
    */
   public static final class BrokerUnreachableException extends IOException {
 
@@ -108,6 +113,9 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
 
   /** How long the AMQP handshake may take once the TCP connection is open; the apps set it too. */
   public static final Duration HANDSHAKE_TIMEOUT = Duration.ofSeconds(10);
+
+  /** How long opening a channel or a declaration may wait for the broker; the apps set it too. */
+  public static final Duration CHANNEL_RPC_TIMEOUT = Duration.ofSeconds(10);
 
   private static final Logger LOG = LoggerFactory.getLogger(LazyRabbitMqOutboxPublisher.class);
 
@@ -134,7 +142,7 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
    * @param connectionFactory the factory of the publisher's own connection: host, port, credentials
    *     and virtual host set, automatic recovery on
    * @param connectionName the client-provided connection name the broker's management UI shows
-   * @param topology declares, on the publisher's channel, what it publishes to
+   * @param topology declares, on a channel of that connection, what the publisher publishes to
    * @param exchange the exchange every entry is published to
    * @param routingKey the routing key every entry is published with
    * @param confirmTimeout how long a publish waits for the broker's confirm
@@ -243,8 +251,8 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
   /**
    * Closes the connection, if one was opened. A publish afterwards hands nothing to the broker:
    * with no connection opened yet it fails with a {@link BrokerUnreachableException}; on the closed
-   * connection's channel the {@link RabbitMqOutboxPublisher} fails it as a transport failure. The
-   * application calls it at shutdown, after the relay stopped.
+   * connection the {@link RabbitMqOutboxPublisher} fails it as a transport failure. The application
+   * calls it at shutdown, after the relay stopped.
    */
   @Override
   public void close() {
@@ -278,11 +286,12 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
           throw new IOException("the connection has no channel left for the outbox publisher");
         }
         step = "declare the topology";
+        // The channel stays open: the client's topology recovery repeats the declarations on it.
         topology.declare(channel);
         step = "put its channel into confirm mode";
         publisher =
             RabbitMqOutboxPublisher.builder()
-                .channel(channel)
+                .connection(opened)
                 .exchange(exchange)
                 .routingKey(routingKey)
                 .confirmTimeout(confirmTimeout)
