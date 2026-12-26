@@ -286,8 +286,8 @@ Measured on an Apple M1 Max (macOS, 64 GB) with the broker running, on an empty 
 
 | Run | Start (Quarkus' "started in") | Resident memory after start |
 |-----|-------------------------------|-----------------------------|
-| JVM, `java --enable-preview --enable-native-access=ALL-UNNAMED -jar build/quarkus-app/quarkus-run.jar` (Temurin 25.0.5, default heap) | 1.4 to 1.8 s | 190 to 230 MB |
-| Native image (GraalVM CE 25.5.5.0.3), six starts of the smoke test | 0.3 to 0.5 s | 65 to 71 MB |
+| JVM, `java --enable-preview --enable-native-access=ALL-UNNAMED -jar build/quarkus-app/quarkus-run.jar` (Temurin 25.0.5, default heap) | 1.2 to 1.6 s | 175 to 200 MB |
+| Native image (GraalVM CE 25.5.5.0.3), six starts of the smoke test | 0.4 to 0.5 s | 79 to 85 MB |
 
 SQLite fits because the service is one process with its own data. With more than one instance, a
 service that must stay up when one instance fails, other processes that read the data, or writes
