@@ -66,7 +66,7 @@ The bean registers, among others, these meters (`MetricNames` in `streamrune-cor
 | `streamrune.events.replayed` | Counter | Events folded into aggregate state on load: those after the snapshot, or the whole stream when there is none |
 | `streamrune.events.duration` | Timer | Event append latency, sampled by the command bus for each append that carries events |
 | `streamrune.projections.processed` | Counter | Events processed by projections |
-| `streamrune.projections.failed` | Counter | Projection handler failures |
+| `streamrune.projections.failed` | Counter | Failed attempts at a projection batch: a batch that is retried counts each time |
 | `streamrune.projections.duration` | Timer | Projection processing latency |
 | `streamrune.subscriptions.events.received` | Counter | Events received by subscriptions |
 | `streamrune.subscriptions.delivery.latency` | Timer | Event delivery latency |

@@ -17,7 +17,7 @@ Chapter 6 gave every customer their own AES-256-GCM key. Encrypted fields travel
 
 That observation is exactly how GDPR Article 17 — the right to erasure — is satisfied in an event-sourced system.
 
-Events are immutable. You cannot delete the `CustomerRegistered` event that captured Alice's name and email. But you do not need to delete the event: you just need to make the data unreadable. If you delete Alice's encryption key, then every encrypted field in every event tied to her `customerId` becomes undecryptable. `CryptoShreddingModule` does not throw on a missing key — it writes `[REDACTED]` instead. The event stream stays intact and fully replayable; it just returns redacted values for the forgotten subject. Immutability is preserved, GDPR compliance is achieved.
+Events are immutable. You cannot delete the `CustomerRegistered` event that captured Alice's name and email. But you do not need to delete the event: you just need to make the data unreadable. If you delete Alice's encryption key, then every encrypted field in every event tied to her `customerId` becomes undecryptable. `CryptoShreddingModule` does not throw for a key that was erased — it writes `[REDACTED]` instead. The event stream stays intact and fully replayable; it just returns redacted values for the forgotten subject. Immutability is preserved, GDPR compliance is achieved.
 
 This approach is known as **crypto shredding**.
 
@@ -718,13 +718,13 @@ You will see the original `CustomerRegistered` ciphertext plus a new `CustomerFo
 { "name": "[REDACTED]", "email": "[REDACTED]", "address": "[REDACTED]", "phone": "[REDACTED]" }
 ```
 
-No endpoint of this chapter returns that JSON; the Event Explorer of Chapter 15 does (`GET /api/events/customer/c-alice`). What you can check now is the read itself. The forget you sent a second time above loaded Alice's stream to decide it, the decrypt found no key, and the application logged it; find the line in the application's output (it is logged once per subject while the application runs, so sending the forget yet again adds none):
+No endpoint of this chapter returns that JSON; the Event Explorer of Chapter 15 does (`GET /api/events/customer/c-alice`). What you can check now is the read itself. The forget you sent a second time above loaded Alice's stream to decide it, the decrypt found the record of the erasure in place of a key, and the application logged it; find the line in the application's output (it is logged once per subject while the application runs, so sending the forget yet again adds none):
 
 ```
-WARN ... CryptoShreddingModule : decrypt fell back to "[REDACTED]" for subject-hash <hash>: its key is absent — a legitimately crypto-shredded (GDPR-erased) subject, OR a key the store is missing. ...
+WARN ... CryptoShreddingModule : decrypt fell back to "[REDACTED]" for subject-hash <hash>: the crypto engine reports its key as erased. Expected for a crypto-shredded (GDPR-erased) subject; ...
 ```
 
-The warning is expected for a subject you forgot; the rest of the message says when it would mean a failing key store instead.
+The warning is expected for a subject you forgot. A key that is missing although nobody erased it is a different case: no erasure is on record, so the read fails with a `CryptoOperationException` instead of returning `[REDACTED]`, and a projection or a saga that meets it waits until the key store is back.
 
 This is crypto-shredding: the data is erased not by deleting events, but by destroying the only key that could ever decrypt them.
 
