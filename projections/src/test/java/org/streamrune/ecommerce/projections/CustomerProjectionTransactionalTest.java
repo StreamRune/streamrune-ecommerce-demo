@@ -1,9 +1,11 @@
 package org.streamrune.ecommerce.projections;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.streamrune.core.projection.ProjectionDeliveryMode.TRANSACTIONAL_LOCAL;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -22,7 +24,7 @@ import org.streamrune.core.types.Version;
 import org.streamrune.ecommerce.domain.customer.CustomerEvent;
 import org.streamrune.ecommerce.domain.customer.CustomerState;
 import org.streamrune.ecommerce.queries.dto.CustomerView;
-import org.streamrune.runtime.PollingProjectionRunner;
+import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.test.InMemoryCryptoEngine;
 import org.streamrune.test.InMemoryEventStore;
 import org.streamrune.test.InMemoryProjectionRepository;
@@ -72,10 +74,24 @@ class CustomerProjectionTransactionalTest {
         "c-1", "Ada", "ada@example.com", "1 Main St", "555-0100");
   }
 
-  /** Drains the stream through a transactional runner whose processor is the projection's store. */
-  private void drain() {
-    new PollingProjectionRunner(events, processor, 100, 100, processor)
-        .run(CUSTOMERS, new CustomerProjection(processor), TRANSACTIONAL_LOCAL);
+  /**
+   * Runs the projection as the apps do, in a {@link MultiProjectionRunner} whose processor is the
+   * projection's store, until its checkpoint reaches {@code head}.
+   */
+  private void runUpTo(GlobalOffset head) {
+    try (var runner =
+        MultiProjectionRunner.builder()
+            .eventStore(events)
+            .offsetStore(processor)
+            .atomicProcessor(processor)
+            .register(CUSTOMERS, new CustomerProjection(processor), TRANSACTIONAL_LOCAL)
+            .build()) {
+      runner.start();
+      await()
+          .atMost(Duration.ofSeconds(10))
+          .pollInterval(Duration.ofMillis(10))
+          .untilAsserted(() -> assertEquals(head, processor.committedOffset(CUSTOMERS)));
+    }
   }
 
   @Test
@@ -85,9 +101,8 @@ class CustomerProjectionTransactionalTest {
         List.of(envelope(1, registered()), envelope(2, new CustomerEvent.CustomerForgotten("c-1"))),
         new Version(0));
 
-    drain();
+    runUpTo(GlobalOffset.of(2));
 
-    assertEquals(GlobalOffset.of(2), processor.committedOffset(CUSTOMERS), "one batch committed");
     assertTrue(
         processor.findById(CUSTOMERS, "c-1", CustomerView.class).isEmpty(),
         "the forget in the same batch deletes the row the batch inserted");
@@ -96,7 +111,7 @@ class CustomerProjectionTransactionalTest {
   @Test
   void updateAndForgetInOneBatch_overACommittedRow_leaveNoRow() {
     events.append(STREAM, List.of(envelope(1, registered())), new Version(0));
-    drain();
+    runUpTo(GlobalOffset.of(1));
     assertTrue(processor.findById(CUSTOMERS, "c-1", CustomerView.class).isPresent());
 
     events.append(
@@ -108,10 +123,8 @@ class CustomerProjectionTransactionalTest {
                     "c-1", "Ada L.", "ada@example.com", "2 Main St", "555-0101")),
             envelope(3, new CustomerEvent.CustomerForgotten("c-1"))),
         new Version(1));
-    drain();
+    runUpTo(GlobalOffset.of(3));
 
-    assertEquals(
-        GlobalOffset.of(3), processor.committedOffset(CUSTOMERS), "both batches committed");
     assertTrue(
         processor.findById(CUSTOMERS, "c-1", CustomerView.class).isEmpty(),
         "the forget in the same batch deletes the row the batch updated");
