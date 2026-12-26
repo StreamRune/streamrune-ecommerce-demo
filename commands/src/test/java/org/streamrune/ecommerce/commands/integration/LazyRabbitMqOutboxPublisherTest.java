@@ -185,7 +185,9 @@ class LazyRabbitMqOutboxPublisherTest {
       factory.setChannelRpcTimeout(300);
 
       try (var silent = publisherFor(factory)) {
-        assertFailsWithinTheBound(silent);
+        assertThat(assertFailsWithinTheBound(silent))
+            .as("the handshake succeeded, the channel did not open")
+            .hasMessageContaining("could not open a channel");
       }
     }
   }
@@ -227,7 +229,7 @@ class LazyRabbitMqOutboxPublisherTest {
   }
 
   /** The attempt fails every entry as a transport failure, within a few of its short timeouts. */
-  private static void assertFailsWithinTheBound(LazyRabbitMqOutboxPublisher publisher) {
+  private static Exception assertFailsWithinTheBound(LazyRabbitMqOutboxPublisher publisher) {
     long start = System.nanoTime();
     BatchResult result =
         publisher.publishBatch(
@@ -241,6 +243,7 @@ class LazyRabbitMqOutboxPublisherTest {
     assertThat(failure).isInstanceOf(BrokerUnreachableException.class);
     assertThat(publisher.classifyFailure(failure)).isEqualTo(FailureKind.TRANSPORT);
     assertThat(result.confirmed()).isEmpty();
+    return failure;
   }
 
   /**

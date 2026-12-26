@@ -41,7 +41,7 @@ public class CryptoShreddingFailureExceptionMapper implements ExceptionMapper<Ev
     if (forgotten != null) {
       return Response.status(Response.Status.GONE).entity(forgotten.getMessage()).build();
     }
-    String path = uriInfo.getRequestUri().getPath();
+    String path = uriInfo.getRequestUri().getRawPath();
     LOG.error("{} failed in the event store", path, e);
     return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
         .type(MediaType.APPLICATION_JSON)
