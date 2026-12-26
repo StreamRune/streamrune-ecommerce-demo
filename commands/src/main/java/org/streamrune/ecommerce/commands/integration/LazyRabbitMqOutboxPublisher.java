@@ -61,7 +61,8 @@ import org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher;
  * set {@link #CONNECTION_TIMEOUT} and {@link #HANDSHAKE_TIMEOUT}, 10 s each. A refused connection
  * (no broker listening) fails at once. Opening a channel and declaring the topology wait for the
  * broker's answer too, 10 minutes by the client's default, for which the apps set {@link
- * #CHANNEL_RPC_TIMEOUT}.
+ * #CHANNEL_RPC_TIMEOUT}. Closing the connection, after such a failure or at shutdown, waits at most
+ * as long for a broker that is silent.
  *
  * <p>The in-flight horizon is the one the {@link RabbitMqOutboxPublisher} reports once built — its
  * {@link RabbitMqOutboxPublisher#DEFAULT_PUBLISH_BLOCK_BUDGET default publish-block budget} plus
@@ -339,14 +340,27 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
     return root == failure ? failure.toString() : failure + " (" + root + ")";
   }
 
+  /** The factory's channel RPC timeout, and {@link #CHANNEL_RPC_TIMEOUT} at most. */
+  private Duration closeBound() {
+    Duration configured = Duration.ofMillis(connectionFactory.getChannelRpcTimeout());
+    return configured.isPositive() && configured.compareTo(CHANNEL_RPC_TIMEOUT) < 0
+        ? configured
+        : CHANNEL_RPC_TIMEOUT;
+  }
+
   private String address() {
     return connectionFactory.getHost() + ":" + connectionFactory.getPort();
   }
 
-  private static void closeQuietly(Connection opened) {
+  /**
+   * Closes the connection. {@code Connection.close()} would wait for the broker's answer until the
+   * heartbeat gives a silent broker up; {@code abort} ends the connection once the bound has
+   * passed.
+   */
+  private void closeQuietly(Connection opened) {
     try {
-      opened.close();
-    } catch (IOException | RuntimeException e) {
+      opened.abort((int) closeBound().toMillis());
+    } catch (RuntimeException e) {
       LOG.debug("Closing the outbox publisher's RabbitMQ connection failed", e);
     }
   }

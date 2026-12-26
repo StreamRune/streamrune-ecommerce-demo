@@ -1720,7 +1720,8 @@ import org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher;
  * set {@link #CONNECTION_TIMEOUT} and {@link #HANDSHAKE_TIMEOUT}, 10 s each. A refused connection
  * (no broker listening) fails at once. Opening a channel and declaring the topology wait for the
  * broker's answer too, 10 minutes by the client's default, for which the apps set {@link
- * #CHANNEL_RPC_TIMEOUT}.
+ * #CHANNEL_RPC_TIMEOUT}. Closing the connection, after such a failure or at shutdown, waits at most
+ * as long for a broker that is silent.
  *
  * <p>The in-flight horizon is the one the {@link RabbitMqOutboxPublisher} reports once built — its
  * {@link RabbitMqOutboxPublisher#DEFAULT_PUBLISH_BLOCK_BUDGET default publish-block budget} plus
@@ -1998,14 +1999,27 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
     return root == failure ? failure.toString() : failure + " (" + root + ")";
   }
 
+  /** The factory's channel RPC timeout, and {@link #CHANNEL_RPC_TIMEOUT} at most. */
+  private Duration closeBound() {
+    Duration configured = Duration.ofMillis(connectionFactory.getChannelRpcTimeout());
+    return configured.isPositive() && configured.compareTo(CHANNEL_RPC_TIMEOUT) < 0
+        ? configured
+        : CHANNEL_RPC_TIMEOUT;
+  }
+
   private String address() {
     return connectionFactory.getHost() + ":" + connectionFactory.getPort();
   }
 
-  private static void closeQuietly(Connection opened) {
+  /**
+   * Closes the connection. {@code Connection.close()} would wait for the broker's answer until the
+   * heartbeat gives a silent broker up; {@code abort} ends the connection once the bound has
+   * passed.
+   */
+  private void closeQuietly(Connection opened) {
     try {
-      opened.close();
-    } catch (IOException | RuntimeException e) {
+      opened.abort((int) closeBound().toMillis());
+    } catch (RuntimeException e) {
       LOG.debug("Closing the outbox publisher's RabbitMQ connection failed", e);
     }
   }
@@ -2014,7 +2028,7 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
 
 Until it has connected, the publisher fails every entry of a batch with its own `BrokerUnreachableException`, before anything reaches a broker — its message says whether the broker could not be reached or answered and refused a step, such as a topology declaration — and `classifyFailure` reports that as `TRANSPORT`: the relay keeps the entries `PENDING`, records the error in `last_error`, counts no attempt against the retry ladder (`streamrune.outbox.retry-max-attempts`) and tries again on a backoff that grows from one second towards the relay's 60-second cap. Once the broker answers, the next attempt connects, declares the topology and delivers the entries. Every later failure comes from the `RabbitMqOutboxPublisher`, which classifies its own. The relay reads `inFlightHorizon()` when it is built, before any connection, to check the claim lease against it, so the class reports the horizon the `RabbitMqOutboxPublisher` would: its default 30-second publish-block budget plus the confirm timeout. The connect is not part of it: nothing is handed to the broker while the connection opens, and the `RabbitMqOutboxPublisher` checks the relay's deadline before each publish, so a connect that ends past the deadline publishes nothing.
 
-The relay's deadline does not bound the connect itself, so the connection factory must: the apps set a 10-second connection timeout and a 10-second handshake timeout (`CONNECTION_TIMEOUT`, `HANDSHAKE_TIMEOUT`; Spring takes `spring.rabbitmq.connection-timeout` when it is set). They also set `CHANNEL_RPC_TIMEOUT`, 10 seconds for the broker's answer when a channel is opened or something is declared, for which the client would wait 10 minutes. A refused connection — no broker listening — fails at once. A broker whose packets are dropped, behind a firewall or at a dead address, would otherwise hold the relay for the client's own 60 seconds plus 10 on every poll cycle, with the claimed entries `IN_PROGRESS` and out of the `PENDING` listing and the backlog gauge below.
+The relay's deadline does not bound the connect itself, so the connection factory must: the apps set a 10-second connection timeout and a 10-second handshake timeout (`CONNECTION_TIMEOUT`, `HANDSHAKE_TIMEOUT`; Spring takes `spring.rabbitmq.connection-timeout` when it is set). They also set `CHANNEL_RPC_TIMEOUT`, 10 seconds for the broker's answer when a channel is opened or something is declared, for which the client would wait 10 minutes. The publisher gives up the connection of a broker that does not answer, and waits at most as long for the close. A refused connection — no broker listening — fails at once. A broker whose packets are dropped, behind a firewall or at a dead address, would otherwise hold the relay for the client's own 60 seconds plus 10 on every poll cycle, with the claimed entries `IN_PROGRESS` and out of the `PENDING` listing and the backlog gauge below.
 
 Then create `spring-app/src/main/java/org/streamrune/ecommerce/spring/config/RabbitMqConfig.java`. This declares the RabbitMQ topology and provides the `OutboxPublisher` bean that the auto-configured `OutboxPoller` uses to actually deliver messages:
 
@@ -2627,7 +2641,7 @@ Nothing else releases a blocked stream: `OutboxStore.delete` refuses a `FAILED` 
 
 **`OutboxStatus`** has five values: `PENDING` (awaiting delivery), `IN_PROGRESS` (claimed by the poller — the competing-consumer lease), `DELIVERED` (broker confirmed), `FAILED` (all retries exhausted; terminal until an operator replays or skips it, never pruned), and `SKIPPED` (an operator's audited decision that a `FAILED` entry will never be delivered).
 
-**`OutboxPoller`** runs on its own virtual thread, auto-configured when `streamrune.outbox.enabled=true`. It wakes on a configured interval, atomically claims a batch via `FOR UPDATE SKIP LOCKED`, and invokes the `OutboxPublisher` for each entry. On success it marks the entry `DELIVERED`. On failure it follows a retry policy (exponential backoff). Only a failure of the message itself counts, and the entry is marked `FAILED` once `maxAttempts` is exhausted; a broker outage or a missing exchange or binding counts nothing.
+**`OutboxPoller`** runs on its own virtual thread, auto-configured when `streamrune.outbox.enabled=true`. It wakes when an event is appended, and at the latest after a configured interval, atomically claims a batch via `FOR UPDATE SKIP LOCKED`, and invokes the `OutboxPublisher` for each entry. On success it marks the entry `DELIVERED`. On failure it follows a retry policy (exponential backoff). Only a failure of the message itself counts, and the entry is marked `FAILED` once `maxAttempts` is exhausted; a broker outage or a missing exchange or binding counts nothing.
 
 **Ordering mode.** The outbox channel's ordering is a typed choice (`OutboxOrderingMode`), strict by default; strict mode makes `streamId` mandatory.
 
