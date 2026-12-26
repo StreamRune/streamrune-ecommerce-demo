@@ -72,9 +72,9 @@ public class AdminController {
    */
   private static final String NOT_COUNTED_MESSAGE =
       "The replay ended for a cause outside the command, so no attempt was counted and the entry"
-          + " stays: the circuit breaker is open, an interceptor refused the command, the database"
-          + " or the key store did not answer, or the stored command has a field this release does"
-          + " not know. The backend's log names the cause. Retry once it is over.";
+          + " stays: the circuit breaker is open, an interceptor refused the command, the key store"
+          + " did not answer, the database failed for a moment, or the stored command has a field"
+          + " this release does not know. The backend's log names the cause. Retry once it is over.";
 
   @Inject CircuitBreakerCommandInterceptor circuitBreaker;
   @Inject PaymentGatewayCircuitBreaker paymentGatewayCircuitBreaker;
@@ -171,8 +171,9 @@ public class AdminController {
               .entity(Map.of("outcome", outcome.name()))
               .build();
       // The replay ended for a cause outside the command: an open circuit breaker, an interceptor
-      // that refused it, a database or key store that did not answer, a stored field this release
-      // does not know (NOT_COUNTED). The entry keeps its attempt count and can be replayed once the
+      // that refused it, a key store that did not answer, a database that failed for a moment, a
+      // stored field this release does not know (NOT_COUNTED). The entry keeps its attempt count
+      // and can be replayed once the
       // cause is over, so this is a 503 too, with the reason.
       case NOT_COUNTED ->
           Response.status(Response.Status.SERVICE_UNAVAILABLE)

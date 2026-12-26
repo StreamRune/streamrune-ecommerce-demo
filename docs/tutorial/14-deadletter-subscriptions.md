@@ -182,7 +182,7 @@ public DeadLetterRetryRunner deadLetterRetryRunner(
 
 **`inboxRetentionMaxAge` closes the window in which a key is gone.** The inbox keeps keys for `streamrune.inbox.retention-max-age`, 7 days unless configured, and then prunes them. A keyed entry first received longer ago than that may not find its key, so the inbox could not recognise the caller's retry. The runner skips such an entry on the schedule, and the operator's Retry answers `STALE_REPLAY_BLOCKED` (Step 5). `properties.inbox().retentionMaxAge()` is the value the inbox sweeper uses, so the two cannot drift apart. The framework also refuses to start when the dead-letter retention is longer than the inbox's.
 
-**`metrics`** is the framework's `StreamRuneMetrics` bean (Chapter 15). The runner reports `streamrune.dlq.pending` (entries not yet exhausted), `streamrune.dlq.awaiting_operator` (entries the schedule will never replay: unkeyed ones, and keyed ones older than the inbox window) `streamrune.dlq.stale_replay_blocked` (operator retries refused for that age) and `streamrune.dlq.not_counted` (replays that ended for a cause outside the command, by `command.type` and `reason`: `circuit_open`, `vetoed`, `outage`, `payload`). Alert on `awaiting_operator` above zero: it is work for a person, not a fault, so it does not turn the health endpoint `DOWN`, and the person's decision — a forced replay or a discard (Step 5) — brings it down again on the next poll. Alert on `not_counted` too when its rate stays above zero: an outage ends by itself, but a field no release knows does not, and such an entry is never exhausted. **`app.dead-letter.poll-interval`** (60 seconds in `application.yml`) is how often it looks for due entries; the integration tests set it to one second. `ObjectProvider`, `StreamRuneMetrics`, `Value` and `Duration` are imported in `StreamRuneConfig` already.
+**`metrics`** is the framework's `StreamRuneMetrics` bean (Chapter 15). The runner reports `streamrune.dlq.pending` (entries not yet exhausted), `streamrune.dlq.awaiting_operator` (entries the schedule will never replay: unkeyed ones, and keyed ones older than the inbox window), `streamrune.dlq.stale_replay_blocked` (operator retries refused for that age) and `streamrune.dlq.not_counted` (replays that ended for a cause outside the command, by `command.type` and `reason`: `circuit_open`, `vetoed`, `outage`, `payload`). Alert on `awaiting_operator` above zero: it is work for a person, not a fault, so it does not turn the health endpoint `DOWN`, and the person's decision — a forced replay or a discard (Step 5) — brings it down again on the next poll. Alert on `not_counted` too when its rate stays above zero: an outage ends by itself, but a field no release knows does not, and such an entry is never exhausted. **`app.dead-letter.poll-interval`** (60 seconds in `application.yml`) is how often it looks for due entries; the integration tests set it to one second. `ObjectProvider`, `StreamRuneMetrics`, `Value` and `Duration` are imported in `StreamRuneConfig` already.
 
 `BackgroundRelayHealthContributor` (from `org.streamrune.runtime`) is the framework bean that tells the health endpoint whether each background relay is still running. The framework registers the relays it builds; this runner replaces the framework's, so the bean method registers it. The `streamRune` health component (Chapter 15) then turns `DOWN` if the runner's poll thread dies, instead of reporting `UP` while dead-letter entries stop being replayed.
 
@@ -905,9 +905,9 @@ public class AdminController {
    */
   private static final String NOT_COUNTED_MESSAGE =
       "The replay ended for a cause outside the command, so no attempt was counted and the entry"
-          + " stays: the circuit breaker is open, an interceptor refused the command, the database"
-          + " or the key store did not answer, or the stored command has a field this release does"
-          + " not know. The backend's log names the cause. Retry once it is over.";
+          + " stays: the circuit breaker is open, an interceptor refused the command, the key store"
+          + " did not answer, the database failed for a moment, or the stored command has a field"
+          + " this release does not know. The backend's log names the cause. Retry once it is over.";
 
   private final CircuitBreakerCommandInterceptor circuitBreaker;
   private final PaymentGatewayCircuitBreaker paymentGatewayCircuitBreaker;
@@ -1009,8 +1009,9 @@ public class AdminController {
               .header("Retry-After", "5")
               .body(Map.of("outcome", outcome.name()));
       // The replay ended for a cause outside the command: an open circuit breaker, an interceptor
-      // that refused it, a database or key store that did not answer, a stored field this release
-      // does not know (NOT_COUNTED). The entry keeps its attempt count and can be replayed once the
+      // that refused it, a key store that did not answer, a database that failed for a moment, a
+      // stored field this release does not know (NOT_COUNTED). The entry keeps its attempt count
+      // and can be replayed once the
       // cause is over, so this is a 503 too, with the reason.
       case NOT_COUNTED ->
           ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
@@ -1340,7 +1341,7 @@ public class AdminController {
 | `READER_BEHIND` | `503` with `Retry-After: 5` | This backend's code reads the command's aggregate at an older event schema than one the aggregate holds — a backend still on the previous release during a rolling deployment of an event-schema change. Nothing was appended, and the entry keeps its attempt count, so the deployment can neither exhaust nor discard it: only the time of its last replay changes, and it is replayed again after its backoff, by the schedule or a later retry, until a backend that reads the event runs it. |
 | `UNKNOWN_COMMAND_TYPE` | `503` with `Retry-After: 5` | No command of this backend's release answers to the entry's stored command name: an entry a newer release stored, during a rolling deployment, or one of a command class renamed without keeping its stored name (Step 3c). Nothing ran, and the entry keeps its attempt count: it is replayed again after its backoff, until a backend whose release answers to the name runs it. `?force=true` changes nothing. |
 | `NOT_ROUTED` | `422` with a message | The command bus names the entry's command and routes it to no decider: another command bus of the application, over the same dead-letter queue, dead-lettered it, and the dead-letter runner on that bus replays it. Nothing ran, and the entry keeps its attempt count. A retry here never runs it, so the answer is neither a `503` to try again later nor a `409` that asks for `?force=true`. The demo has one command bus per application, so its runner never answers this. |
-| `NOT_COUNTED` | `503` with `Retry-After: 5` and a message | The replay ended for a cause outside the command: an open circuit breaker, an interceptor that refused it, a database or key store that did not answer, or a stored field this backend's release does not know. The message says that no attempt was counted and lists these causes; the backend's `WARN` line (`Not counting the DLQ replay of ...`) names the one it met. The entry keeps its attempt count and can be replayed once the cause is over. |
+| `NOT_COUNTED` | `503` with `Retry-After: 5` and a message | The replay ended for a cause outside the command: an open circuit breaker, an interceptor that refused it, a key store that did not answer, a database that failed for a moment, or a stored field this backend's release does not know. The message says that no attempt was counted and lists these causes; the backend's `WARN` line (`Not counting the DLQ replay of ...`) names the one it met. The entry keeps its attempt count and can be replayed once the cause is over. The demo keeps its dead letters in the same database as its events: while that database is down, the endpoint cannot read the entry and answers `500`, at the latest when the connection pool gives up (30 seconds in the Spring app), and the entry is unchanged. |
 | `FAILED` | `500` | The command failed again; the entry's attempt count went up. |
 | any outcome the framework adds later | `500` with the outcome's name | The `switch` ends in a `default` branch, because the framework may add outcomes in a minor release; nothing is assumed about what an unknown outcome did. |
 
