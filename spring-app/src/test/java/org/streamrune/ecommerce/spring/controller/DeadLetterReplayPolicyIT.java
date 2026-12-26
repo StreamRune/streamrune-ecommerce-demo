@@ -339,6 +339,53 @@ class DeadLetterReplayPolicyIT extends AbstractIntegrationTest {
     assertThat(inventoryAdjustments(pid)).isZero();
   }
 
+  /**
+   * A stored command with a field this release does not know — a newer release stored it — ends the
+   * replay for a cause outside the command ({@code NOT_COUNTED}): the endpoint answers {@code 503}
+   * with {@code Retry-After} and says that no attempt was counted and why that happens, and the
+   * entry keeps its attempt count. An open circuit breaker, a refusing interceptor and an outage of
+   * the database or the key store have the same answer.
+   */
+  @Test
+  void aReplayOfACommandWithAFieldThisReleaseDoesNotKnow_is503_andCountsNoAttempt()
+      throws Exception {
+    String pid = createProduct();
+    CommandId commandId = CommandId.of(UUID.randomUUID().toString());
+    deadLetterQueue.publish(
+        new DeadLetterPublishRequest(
+            "{\"productId\":\""
+                + pid
+                + "\",\"quantityChange\":5,\"reason\":\"restock\",\"warehouse\":\"north\"}",
+            "AdjustInventory",
+            commandId,
+            StreamId.of(InventoryState.TYPE, AggregateId.of(pid)),
+            IllegalStateException.class.getName(),
+            "transient downstream failure",
+            3,
+            Instant.now(),
+            CorrelationId.of("corr-" + UUID.randomUUID()),
+            UserId.of("admin-1"),
+            null,
+            IdempotencyKey.scopedTo("admin-1", UUID.randomUUID().toString())));
+    for (boolean force : new boolean[] {false, true}) {
+      retry(commandId, force, "ops-1")
+          .expectStatus()
+          .isEqualTo(503)
+          .expectHeader()
+          .valueEquals("Retry-After", "5")
+          .expectBody()
+          .jsonPath("$.outcome")
+          .isEqualTo("NOT_COUNTED")
+          .jsonPath("$.message")
+          .value(m -> assertThat((String) m).contains("no attempt was counted"));
+    }
+
+    var entry = deadLetterQueue.find(commandId);
+    assertThat(entry).as("the entry stays for a release that knows the field").isPresent();
+    assertThat(entry.get().dlqAttempts()).as("the replay is not counted").isZero();
+    assertThat(inventoryAdjustments(pid)).isZero();
+  }
+
   @Test
   void aForcedRetryOfAnUnknownEntryIs404_andAuditsNothing() throws Exception {
     CommandId commandId = CommandId.of(UUID.randomUUID().toString());

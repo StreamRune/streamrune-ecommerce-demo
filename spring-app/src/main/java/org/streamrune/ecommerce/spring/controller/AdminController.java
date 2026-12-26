@@ -63,6 +63,16 @@ public class AdminController {
           + " of the application dead-lettered it, and the dead-letter runner on that bus replays"
           + " it. A retry here does not run it, with or without ?force=true.";
 
+  /**
+   * Why a replay is {@code NOT_COUNTED}: it ended for a cause outside the command. The framework
+   * does not say which one in the outcome; its log line does.
+   */
+  private static final String NOT_COUNTED_MESSAGE =
+      "The replay ended for a cause outside the command, so no attempt was counted and the entry"
+          + " stays: the circuit breaker is open, an interceptor refused the command, the database"
+          + " or the key store did not answer, or the stored command has a field this release does"
+          + " not know. The backend's log names the cause. Retry once it is over.";
+
   private final CircuitBreakerCommandInterceptor circuitBreaker;
   private final PaymentGatewayCircuitBreaker paymentGatewayCircuitBreaker;
   private final PaymentGatewaySimulator paymentGateway;
@@ -122,9 +132,9 @@ public class AdminController {
       @PathVariable String id, @RequestParam(defaultValue = "false") boolean force) {
     requireAdmin();
     // Re-dispatch the dead-lettered command through the bus (under DLQ_REPLAY + its original
-    // request context); discarded on success, attempt count bumped on failure. A replay the inbox
-    // cannot deduplicate waits for the operator's ?force=true. A forced replay is audited first:
-    // if the audit write fails, nothing is replayed.
+    // request context); discarded on success, attempt count bumped when the command fails again. A
+    // replay the inbox cannot deduplicate waits for the operator's ?force=true. A forced replay is
+    // audited first: if the audit write fails, nothing is replayed.
     var commandId = new CommandId(id);
     if (force) {
       var entry = deadLetterQueue.find(commandId);
@@ -162,6 +172,14 @@ public class AdminController {
           ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
               .header("Retry-After", "5")
               .body(Map.of("outcome", outcome.name()));
+      // The replay ended for a cause outside the command: an open circuit breaker, an interceptor
+      // that refused it, a database or key store that did not answer, a stored field this release
+      // does not know (NOT_COUNTED). The entry keeps its attempt count and can be replayed once the
+      // cause is over, so this is a 503 too, with the reason.
+      case NOT_COUNTED ->
+          ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+              .header("Retry-After", "5")
+              .body(Map.of("outcome", outcome.name(), "message", NOT_COUNTED_MESSAGE));
       // The command bus names the command and routes it to no decider: another bus of the
       // application dead-lettered it, and a retry here never runs it, so the answer is not a 503
       // to retry later, and not a 409, which asks the operator for a forced replay that cannot
