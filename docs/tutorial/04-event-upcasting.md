@@ -52,10 +52,14 @@ package org.streamrune.ecommerce.commands.upcaster;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.types.EventType;
+import org.streamrune.ecommerce.domain.common.Money;
+import org.streamrune.ecommerce.domain.product.ProductEvent;
+import org.streamrune.test.EventPayloadAssertions;
 
 class ProductCreatedUpcasterTest {
 
@@ -109,6 +113,23 @@ class ProductCreatedUpcasterTest {
     Map<String, Object> v2 = upcaster.upcast(v1, 1);
 
     assertThat(v2).containsEntry("category", "Uncategorized");
+  }
+
+  @Test
+  void aStoredV1Payload_bindsToTheCurrentRecord() {
+    // Reads the JSON and binds the result as the event store does, so a misspelled key or a value
+    // of the wrong type fails here and not on the first load of an old product.
+    ProductEvent.ProductCreated created =
+        EventPayloadAssertions.assertUpcastBinds(
+            upcaster,
+            """
+            {"productId": "p-legacy", "name": "Old Widget", "description": "Pre-category product",
+             "price": {"amount": 9.99, "currency": "USD"}}""",
+            1,
+            ProductEvent.ProductCreated.class);
+
+    assertThat(created.category()).isEqualTo("Uncategorized");
+    assertThat(created.price()).isEqualTo(Money.usd(new BigDecimal("9.99")));
   }
 }
 ```
@@ -178,7 +199,7 @@ A few implementation notes:
 ./gradlew :commands:test --tests "*.ProductCreatedUpcasterTest"
 ```
 
-All five tests pass. Green phase.
+All six tests pass. Green phase. The first five call the upcaster with a map. The last one starts from the JSON text of a stored row: `EventPayloadAssertions.assertUpcastBinds` from `streamrune-test` reads it as the event store does (a decimal number arrives as a `BigDecimal`), runs the upcaster and binds the result strictly to `ProductCreated`. Write one such test for every version of a payload you have stored.
 
 The upcaster is a pure function with no Spring context, no database, and no mocks needed — just a map in, a map out. This is intentional: upcasters run on every event store read and must be as fast as a map lookup.
 
