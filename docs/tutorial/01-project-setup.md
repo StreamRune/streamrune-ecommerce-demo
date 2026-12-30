@@ -102,7 +102,7 @@ Commands enter the write side via the `CommandBus`. Interceptors run cross-cutti
 
 ## Prerequisites: Getting the StreamRune Artifacts
 
-The tutorial builds against StreamRune `1.1.0`, published to Maven Central under the group `org.streamrune`. The `mavenCentral()` repository of the root build file (Step 2) finds every StreamRune module, and the catalog entry `streamrune = "1.1.0"` (Step 0) gives every dependency declaration its version. There is nothing to clone or publish.
+The tutorial builds against StreamRune `1.1.0`, published under the group `org.streamrune` to StreamRune's own Maven repository, `https://maven.streamrune.com`. Maven Central holds StreamRune `1.0.0` and every other library of the build, but not `1.1.0`, so the root build file (Step 2) declares both repositories; its `includeGroup("org.streamrune")` makes Gradle ask StreamRune's repository for the framework's modules only. The catalog entry `streamrune = "1.1.0"` (Step 0) gives every dependency declaration its version. There is nothing to clone or publish.
 
 ---
 
@@ -154,7 +154,7 @@ Create `gradle/libs.versions.toml` with the demo's complete catalog. It holds ev
 
 ```toml
 [versions]
-# The StreamRune release, from Maven Central.
+# The StreamRune release, from StreamRune's own Maven repository, https://maven.streamrune.com.
 streamrune = "1.1.0"
 # Frameworks
 spring-boot = "4.2.0"
@@ -367,6 +367,10 @@ subprojects {
 
     repositories {
         mavenCentral()
+        // StreamRune's own Maven repository. Gradle asks it for the framework's group only.
+        maven("https://maven.streamrune.com") {
+            content { includeGroup("org.streamrune") }
+        }
     }
 
     dependencies {

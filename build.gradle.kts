@@ -55,6 +55,10 @@ subprojects {
 
     repositories {
         mavenCentral()
+        // StreamRune's own Maven repository. Gradle asks it for the framework's group only.
+        maven("https://maven.streamrune.com") {
+            content { includeGroup("org.streamrune") }
+        }
     }
 
     dependencies {

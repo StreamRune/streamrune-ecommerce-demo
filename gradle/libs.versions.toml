@@ -1,5 +1,5 @@
 [versions]
-# The StreamRune release, from Maven Central.
+# The StreamRune release, from StreamRune's own Maven repository, https://maven.streamrune.com.
 streamrune = "1.1.0"
 # Frameworks
 spring-boot = "4.2.0"

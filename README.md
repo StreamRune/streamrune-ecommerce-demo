@@ -37,7 +37,7 @@ All domain logic is framework-agnostic. The three application modules (Spring Bo
 - Java 25, update 25.0.3 or later (with `--enable-preview`): on an earlier update a virtual thread can wake late from a timed wait ([JDK-8370887](https://bugs.openjdk.org/browse/JDK-8370887)), and a subscription can stand still without an error. On JDK 25 the Graal JIT is not supported with StreamRune: a GraalVM JDK must run with `-XX:-UseJVMCICompiler` (StreamRune's production guide, "Supported JVMs"). The build gives it (after `-XX:+UnlockExperimentalVMOptions`, so that every JDK 25 HotSpot build we ran accepts it) to every JVM that runs the applications or their tests — tests, `bootRun`, `run`, `quarkusDev` — so add it yourself only to a JVM you start on a GraalVM JDK outside Gradle, such as `java -jar` or an IDE run configuration
 - Docker (for PostgreSQL, RabbitMQ and the full-stack demo). The demo runs PostgreSQL 17 — the oldest version StreamRune supports (it requires 17 or newer and refuses an older server at startup)
 - GraalVM CE 25.5.5.0.3, based on JDK 25.0.5 (for native builds only)
-- Nothing of the framework itself: the build downloads the StreamRune release that `gradle/libs.versions.toml` names from Maven Central
+- Nothing of the framework itself: the build downloads the StreamRune release that `gradle/libs.versions.toml` names from StreamRune's own Maven repository, `https://maven.streamrune.com`, which the root `build.gradle.kts` declares beside Maven Central
 - Python 3.10 or later as `python3` on the `PATH` (`./gradlew test`, `build` and `quickCheck` run the soak harness's unit tests with it; the soak test itself, [docs/soak.md](docs/soak.md), needs it too)
 
 ## Quick Start (Docker Compose)
