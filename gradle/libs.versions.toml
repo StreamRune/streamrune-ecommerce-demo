@@ -27,7 +27,7 @@ postgresql = "42.7.15"
 # module declares these two aliases; Flyway reaches the apps through streamrune-postgres. This is the version
 # micronaut-app runs. Spring Boot manages 12.11.0 for spring-app, and the Quarkus BOM 12.0.0 for quarkus-app and
 # notifications-service.
-flyway = "13.13.0"
+flyway = "13.15.0"
 slf4j = "2.0.20"
 
 # Validation
