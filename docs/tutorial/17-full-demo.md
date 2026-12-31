@@ -254,7 +254,7 @@ public class SeedDataRunner implements ApplicationRunner {
 The runner must not seed twice: the database outlives the application (the `pgdata` volume in `docker-compose.yml`), and every later start runs it again. It relies on two things, one command at a time:
 
 - **Products and the order** are created by commands whose deciders refuse an id that already exists (the creation guards from chapters 2 and 8). On a later start `dispatch` catches that `DomainException`, logs `Seed data skipped: Product already exists: prod-widget`, and moves on. The refused command went through the same bus as any other, so the audit log gains a `FAILURE` row for it on every restart — an honest record of a command that was sent and refused.
-- **The customers** are registered only while the customer's stream is empty, which `registerCustomer` checks first. The decider of chapter 6 refuses a customer who is registered, but not one who was forgotten: chapter 7 leaves that refusal to the key store, which never issues a key for an erased subject again, so the `RegisterCustomer` of a forgotten `cust-bob` would fail at the append on every restart. The stream outlives the key, so the runner logs `Seed data skipped: the customer's stream exists (registered or forgotten): cust-bob` and moves on, and nothing is sent. The event store offers no check of a stream's existence that does not read its events, so the runner loads the stream. Reading the stream of a forgotten customer decrypts its fields to `[REDACTED]`, which the framework's `CryptoShreddingModule` reports with a `WARN` that names the subject by a hash of its id (`decrypt fell back to "[REDACTED]"`) and counts in the `streamrune.crypto.subject_redacted` metric, as on any read of that stream: expected for an erased subject, and a sign of a failing key store when it rises for many.
+- **The customers** are registered only while the customer's stream is empty, which `registerCustomer` checks first. The decider of chapter 6 refuses a customer who is registered, but not one who was forgotten: chapter 7 leaves that refusal to the key store, which never issues a key for an erased subject again, so the `RegisterCustomer` of a forgotten `cust-bob` would fail at the append on every restart. The stream outlives the key, so the runner logs `Seed data skipped: the customer's stream exists (registered or forgotten): cust-bob` and moves on, and nothing is sent. The event store offers no check of a stream's existence that does not read its events, so the runner loads the stream. Reading the stream of a forgotten customer decrypts its fields to `[REDACTED]`, which the framework's `CryptoShreddingModule` reports with a `WARN` that names the subject by a hash of its id (`decrypt fell back to "[REDACTED]"`) and counts in the `streamrune.crypto.subject_redacted` metric, as on any read of that stream: expected for an erased subject. A key that is missing without a record of its erasure does not read as `[REDACTED]`: the read fails with a `CryptoOperationException`, so a lost key store never looks like an erasure.
 - **The opening stock** has no such guard. `ReceiveShipment` is a command that is supposed to succeed every time — that is how a shop restocks — so a second run would add another 100 widgets. `receiveOpeningStock` therefore looks at the product's inventory stream first and dispatches the shipment only while that stream is empty.
 
 Because each command is skipped on its own evidence, a start that was interrupted halfway (say, after the products but before the customers) is completed by the next one, and a complete seed is never applied twice. When nothing was left to do, the runner logs `Seed data skipped (already exists)`; otherwise `Demo data seeded (9 commands)` with the number it applied. A command that fails for any other reason is logged as a warning and does not stop the application.
@@ -467,9 +467,9 @@ curl -s -X POST http://localhost:8080/api/orders \
   -d '{"orderId": "ord-2", "customerId": "cust-walkthrough", "lines": [{"productId": "prod-widget", "quantity": 1}]}'
 
 # Wait until the order reads CONFIRMED: the saga confirms it within a second or two, and the
-# order read model, which the access rule reads too, follows within its polling interval of
-# five seconds, so this usually takes about ten seconds. The loop gives up after a minute: an
-# order that never reads CONFIRMED was cancelled (no stock left, say); GET it to see the reason
+# order read model, which the access rule reads too, follows a moment later. The loop gives up
+# after a minute: an order that never reads CONFIRMED was cancelled (no stock left, say). GET it
+# to see the reason
 for i in $(seq 30); do
   curl -s -H "X-User-Id: cust-walkthrough" -H "X-User-Role: CUSTOMER" \
     http://localhost:8080/api/orders/ord-2 | jq -e '.status == "CONFIRMED"' > /dev/null 2>&1 && break
@@ -616,7 +616,7 @@ The DLQ (Chapter 14) collects commands that exhausted their retries. Check it:
 curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" "http://localhost:8080/api/admin/dead-letters" | jq .
 ```
 
-In this walkthrough nothing lands in the DLQ: the outage of Step 7 holds payments without failing a command, and a declined payment's `FailPayment`/`CancelOrder` commands succeed, so no command exhausts its retries. The endpoint returns an empty array `[]`. When a command *does* land in the DLQ, each entry exposes the failed `commandType`, the `errorType`/`errorMessage`, and the attempt counts (`attempts` / `dlqAttempts`). The `commandPayload` of a dead-lettered `RegisterCustomer` or `UpdateProfile` shows the customer's personal data as ciphertext: those commands carry `@Encrypted` (Chapter 6), so the queued copy is erased with the customer (Chapter 7). From the Admin page in the frontend you can re-run individual entries with the **Retry** button. `POST /api/admin/dead-letters/{id}/retry` calls `deadLetterRetryRunner.retry(new CommandId(id), force)`, which **re-dispatches the dead-lettered command through the bus** under a `DLQ_REPLAY` marker and the entry's original request context — discarding the entry on success, bumping its DLQ attempt count on failure, and returning `404` if no entry exists for that id. Without `force` it replays only an entry the command inbox can deduplicate — one whose command carried an idempotency key, such as a stock adjustment sent with `Idempotency-Key` (Chapter 14, Step 3b). For any other it answers `409` with the reason; the Admin page then asks you to check the command's effect, and either resends the retry with `?force=true` (the effect is absent) or discards the entry with `DELETE /api/admin/dead-letters/{id}` (the effect is present). The backend writes either decision to the audit log under your id before it acts on it. Like every mutating admin endpoint it requires the ADMIN role header and answers `403` without it; the Admin page sends it for the ADMIN persona. The `DeadLetterRetryRunner` bean replays keyed entries on its own schedule; an unkeyed entry waits for an operator, because its caller may already have retried it.
+In this walkthrough nothing lands in the DLQ: the outage of Step 7 holds payments without failing a command, and a declined payment's `FailPayment`/`CancelOrder` commands succeed, so no command exhausts its retries. The endpoint returns an empty array `[]`. When a command *does* land in the DLQ, each entry exposes the failed `commandType`, the `errorType`/`errorMessage`, and the attempt counts (`attempts` / `dlqAttempts`). The `commandPayload` of a dead-lettered `RegisterCustomer` or `UpdateProfile` shows the customer's personal data as ciphertext: those commands carry `@Encrypted` (Chapter 6), so the queued copy is erased with the customer (Chapter 7). From the Admin page in the frontend you can re-run individual entries with the **Retry** button. `POST /api/admin/dead-letters/{id}/retry` calls `deadLetterRetryRunner.retry(new CommandId(id), force)`, which **re-dispatches the dead-lettered command through the bus** under a `DLQ_REPLAY` marker and the entry's original request context — discarding the entry on success, bumping its DLQ attempt count when the command fails again, and returning `404` if no entry exists for that id. A replay an open circuit breaker or an outage stopped counts no attempt and answers `503` with the reason. Without `force` it replays only an entry the command inbox can deduplicate — one whose command carried an idempotency key, such as a stock adjustment sent with `Idempotency-Key` (Chapter 14, Step 3b). For any other it answers `409` with the reason; the Admin page then asks you to check the command's effect, and either resends the retry with `?force=true` (the effect is absent) or discards the entry with `DELETE /api/admin/dead-letters/{id}` (the effect is present). The backend writes either decision to the audit log under your id before it acts on it. Like every mutating admin endpoint it requires the ADMIN role header and answers `403` without it; the Admin page sends it for the ADMIN persona. The `DeadLetterRetryRunner` bean replays keyed entries on its own schedule; an unkeyed entry waits for an operator, because its caller may already have retried it.
 
 Verify the outbox as well — the listing is read-only (`findByStatus(PENDING)`), so it never stalls delivery:
 
@@ -625,7 +625,7 @@ curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" "http://localhost:8080/a
 curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" "http://localhost:8080/api/admin/outbox/failed" | jq .
 ```
 
-The `OutboxPoller` drains entries every 5 seconds (the default `streamrune.outbox.flush-interval`, not overridden in the demo's `application.yml`), so the first list is usually empty or shows the last few seconds of entries. The second list is empty in a healthy run: on the demo's `STRICT_PER_AGGREGATE` channel a `FAILED` entry would block its order, payment or product until replayed or skipped from the admin API (Chapter 14).
+The `OutboxPoller` drains the entries when an event is appended, and at the latest every 5 seconds (the default `streamrune.outbox.flush-interval`, not overridden in the demo's `application.yml`), so the first list is usually empty. The second list is empty in a healthy run: on the demo's `STRICT_PER_AGGREGATE` channel a `FAILED` entry would block its order, payment or product until replayed or skipped from the admin API (Chapter 14).
 
 ### Step 10: Browse Events in the Event Explorer
 
@@ -1063,6 +1063,8 @@ import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -1549,7 +1551,7 @@ public class StreamRuneConfig {
   }
 
   /**
-   * How often each projection reads the event store for new events: {@code
+   * How long a projection waits for an append before it reads the event store anyway: {@code
    * streamrune.polling-interval} plus up to {@code streamrune.polling-jitter} of jitter, five
    * seconds and one second unless configured. They are the two properties the framework's own
    * projection runner reads in the Quarkus and Micronaut apps; this app builds its runner itself,
@@ -1572,6 +1574,10 @@ public class StreamRuneConfig {
    * readModelStore.checkpointTarget()}, the pair of the two; the startup check verifies that every
    * {@code TRANSACTIONAL_LOCAL} projection writes to that store's repository, and each one does.
    *
+   * <p>{@code appendSignal(...)} wakes the projections when an event is appended. The bean is the
+   * framework's: on PostgreSQL it listens for the event store's {@code NOTIFY}. A projection then
+   * reads at once, and its polling interval covers a notification that got lost.
+   *
    * <p>{@code leadership(...)} gives each projection a lease named after it, the name it is
    * registered under: with more than one backend on the database one of them reads the events and
    * writes the projection's read model, and the others stand by. {@code healthContributor(...)}
@@ -1584,6 +1590,7 @@ public class StreamRuneConfig {
       EventStore eventStore,
       @Qualifier("streamRuneDefaultReadModelStore") ReadModelStore readModelStore,
       StreamRuneProperties properties,
+      AppendSignal appendSignal,
       ProductProjection productProjection,
       OrderProjection orderProjection,
       CustomerProjection customerProjection,
@@ -1596,6 +1603,7 @@ public class StreamRuneConfig {
         MultiProjectionRunner.builder()
             .eventStore(eventStore)
             .subscriptionConfig(projectionPolling(properties))
+            .appendSignal(appendSignal)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
             .tracing(tracing)
@@ -1902,12 +1910,19 @@ public class StreamRuneConfig {
    * STANDBY}. {@code tracing(...)} starts a {@code subscription/<name>/deliver} span for each batch
    * it delivers, as it does on the subscriptions below.
    *
-   * <p>Uses a 500 ms polling interval (matching the Quarkus/Micronaut wiring) so that the
-   * multi-step saga chain (OrderPlaced → payment → stock → ConfirmOrder) completes well within the
-   * 15-second window that integration tests await for {@code CONFIRMED}; the interval also spaces a
-   * standby's attempts to take the lease. It depends on {@link #orderFulfillmentTimeoutRunner}, so
-   * it is closed before that runner stops: a runner that stops while this backend leads logs a
-   * warning, and closing the subscription first ends the lead.
+   * <p>{@code startAt(BEGINNING)} says where the saga begins on a database it has never run on: at
+   * the first event. Every order of this shop is the saga's to fulfill, also one stored before the
+   * saga first started. The framework asks for this decision, because a saga that begins on history
+   * sends commands for every past event.
+   *
+   * <p>An append wakes this subscription too: the framework hands its {@code AppendSignal} to every
+   * {@code SagaRunner} bean, and the subscription takes it from the runner. The polling interval of
+   * 500 ms covers a notification that got lost, and it spaces a standby's attempts to take the
+   * lease. The Quarkus and Micronaut apps wire it alike.
+   *
+   * <p>The subscription depends on {@link #orderFulfillmentTimeoutRunner}, so it is closed before
+   * that runner stops: a runner that stops while this backend leads logs a warning, and closing the
+   * subscription first ends the lead.
    */
   @Bean(destroyMethod = "close")
   @DependsOn("orderFulfillmentTimeoutRunner")
@@ -1924,6 +1939,7 @@ public class StreamRuneConfig {
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
             .sagaRunner(orderFulfillmentSagaRunner)
+            .startAt(StartPosition.BEGINNING)
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
             .tracing(tracing)
             .build();
@@ -1952,13 +1968,15 @@ public class StreamRuneConfig {
    * payments, and the others stand by. {@code healthContributor(...)} lists it in the health
    * details with its {@code role}.
    *
-   * <p>Uses a 500 ms polling interval (matching the Quarkus/Micronaut wiring) so that the payment
-   * capture leg of the saga completes promptly.
+   * <p>{@code appendSignal(...)} wakes the subscription when an event is appended, so a payment is
+   * captured promptly. The polling interval of 500 ms covers a notification that got lost, and it
+   * spaces a standby's attempts to take the lease. The Quarkus and Micronaut apps wire it alike.
    */
   @Bean(destroyMethod = "close")
   public PollingEventSubscription paymentProcessSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       PaymentProcessManager paymentProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health,
@@ -1969,6 +1987,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(paymentProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
@@ -2006,6 +2025,7 @@ public class StreamRuneConfig {
   public PollingEventSubscription orderCancellationSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       OrderCancellationProcessManager orderCancellationProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health,
@@ -2017,6 +2037,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(orderCancellationProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
@@ -2042,6 +2063,7 @@ public class StreamRuneConfig {
   public PollingEventSubscription orderShipmentSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       OrderShipmentProcessManager orderShipmentProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health,
@@ -2052,6 +2074,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(orderShipmentProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
@@ -2227,8 +2250,8 @@ You have built a production-grade event-sourced application from scratch. Here a
 
 **Add your own aggregate.** Pick a domain concept not in this demo — a `Review`, a `Voucher`, a `Supplier` — and build it from scratch following the pattern in Chapters 2–5. Define the sealed command and event interfaces, write a `DeciderFixture` test, implement the decider, add a projection, and wire it into the command bus. The process is the same every time.
 
-**Implement windowed projections.** The projections in this tutorial are simple append-only views. StreamRune projections can also maintain time-windowed aggregations — for example, "total revenue in the last 24 hours" or "orders per customer per week." Explore `WindowedProjection` in the reference documentation.
+**Implement windowed projections.** The projections in this tutorial are simple append-only views. A projection can also keep one row per time window — "orders per customer per day", for example. Take the window from the event's own timestamp (`envelope.metadata().timestamp()`), put it into the read model's id (`cust-alice:2026-12-24`), and load the rows of the batch with `loadRows`, as `InventoryProjection` does. No event creates a window, so start a missing row at zero: `rows.put(id, change.apply(rows.get(id).orElse(empty)))`. A replay then fills the same rows, and a query for "the last seven days" adds up the seven rows it covers. A window needs no class of its own in StreamRune.
 
 **Set up a CI/CD pipeline.** The tutorial test suite runs entirely with `./gradlew test`. Add a GitHub Actions workflow that runs the full test suite on every pull request, builds a Docker image with `./gradlew bootBuildImage`, and pushes it to a container registry on merge to main.
 
-**Deploy to production.** The application runs on JDK 25.0.3 or later with a PostgreSQL database (on an earlier update of JDK 25 a virtual thread can wake late from a timed wait, and a subscription can stand still without an error); on a GraalVM JDK only with `-XX:-UseJVMCICompiler` on the `java` command line, because on JDK 25 the Graal JIT is not supported with StreamRune (Chapter 1, Step 2; StreamRune's production guide, "Supported JVMs"). The Docker images of Chapter 13 run on Temurin and need nothing. The `application.yml` file holds the primary runtime config (datasource, `streamrune.*`, management endpoints, tracing: keep a share of the traces in production, `management.tracing.sampling.probability`, rather than the demo's every one, Chapter 15); `application.properties` carries the AOT-time datasource defaults. In Docker Compose, connection details are overridden at runtime via the `SPRING_DATASOURCE_URL` / `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` environment variables. For GraalVM native images, the Spring starter registers StreamRune's own types for reflection and the application registers its own: the demo's `EcommerceNativeHints` (wired with `@ImportRuntimeHints` on `StreamRuneConfig`) calls `StreamRuneRuntimeHints.registerDomainPackages` for the four domain modules, which registers every record, enum and value object, and every sealed command and event interface. The sealed interfaces matter: a native image lists a sealed type's permitted subclasses only when the sealed type itself is registered, and the command bus's walk of the sealed command roots when it is built (Chapter 14, Step 3) depends on that list — without it the bus refuses to be built and the application does not start. Build with `./gradlew :spring-app:nativeCompile` for a self-contained binary with sub-second startup (with a GraalVM based on JDK 25.0.3 or later, such as GraalVM CE 25.5.5.0.3: an image contains the timers of the JDK it is built with); `scripts/native-image-smoke-test.sh spring` runs it against PostgreSQL and RabbitMQ and checks health, a command-to-read-model round trip, the replay of a dead-lettered `ReceiveShipment` through its sealed root, and a product with a 1.5 MiB description written and read back. It prints the binary's resident memory after startup and after these checks. It then stops the binary with SIGTERM, waits for it to exit, and fails if the binary's output (startup, requests and shutdown) holds a GraalVM `UnsupportedFeatureError` or a class that did not initialize.
+**Deploy to production.** The application runs on JDK 25.0.3 or later with a PostgreSQL database (on an earlier update of JDK 25 a virtual thread can wake late from a timed wait, and a subscription can stand still without an error); on a GraalVM JDK only with `-XX:-UseJVMCICompiler` on the `java` command line, because on JDK 25 the Graal JIT is not supported with StreamRune (Chapter 1, Step 2; StreamRune's production guide, "Supported JVMs"). The Docker images of Chapter 13 run on Temurin and need nothing. Point the load balancer or the Kubernetes readiness probe at `/actuator/health/readiness` and add the framework's check to it with `management.endpoint.health.group.readiness.include=readinessState,streamRune`; give the probe a timeout of 10 seconds, because the check itself waits for a database that answers slowly. Keep `streamRune` out of the liveness group: restarting the application does not repair a database. The `application.yml` file holds the primary runtime config (datasource, `streamrune.*`, management endpoints, tracing: keep a share of the traces in production, `management.tracing.sampling.probability`, rather than the demo's every one, Chapter 15); `application.properties` carries the AOT-time datasource defaults. In Docker Compose, connection details are overridden at runtime via the `SPRING_DATASOURCE_URL` / `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` environment variables. For GraalVM native images, the Spring starter registers StreamRune's own types for reflection and the application registers its own: the demo's `EcommerceNativeHints` (wired with `@ImportRuntimeHints` on `StreamRuneConfig`) calls `StreamRuneRuntimeHints.registerDomainPackages` for the four domain modules, which registers every record, enum and value object, and every sealed command and event interface. The sealed interfaces matter: a native image lists a sealed type's permitted subclasses only when the sealed type itself is registered, and the command bus's walk of the sealed command roots when it is built (Chapter 14, Step 3) depends on that list — without it the bus refuses to be built and the application does not start. Build with `./gradlew :spring-app:nativeCompile` for a self-contained binary with sub-second startup (with a GraalVM based on JDK 25.0.3 or later, such as GraalVM CE 25.5.5.0.3: an image contains the timers of the JDK it is built with); `scripts/native-image-smoke-test.sh spring` runs it against PostgreSQL and RabbitMQ and checks health, a command-to-read-model round trip, the replay of a dead-lettered `ReceiveShipment` through its sealed root, and a product with a 1.5 MiB description written and read back. It prints the binary's resident memory after startup and after these checks. It then stops the binary with SIGTERM, waits for it to exit, and fails if the binary's output (startup, requests and shutdown) holds a GraalVM `UnsupportedFeatureError` or a class that did not initialize.

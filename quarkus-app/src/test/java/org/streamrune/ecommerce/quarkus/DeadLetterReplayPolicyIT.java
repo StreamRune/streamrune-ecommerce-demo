@@ -6,6 +6,7 @@ import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 import io.micrometer.core.instrument.Counter;
@@ -313,6 +314,81 @@ class DeadLetterReplayPolicyIT {
     assertThat(entry).as("the entry stays for a release that answers to its name").isPresent();
     assertThat(entry.get().dlqAttempts()).as("the refusal is not counted").isZero();
     assertThat(inventoryAdjustments(pid)).isZero();
+  }
+
+  /**
+   * A stored command with a field this release does not know — a newer release stored it — ends the
+   * replay for a cause outside the command ({@code NOT_COUNTED}): the endpoint answers {@code 503}
+   * with {@code Retry-After} and says that no attempt was counted and why that happens, and the
+   * entry keeps its attempt count. An open circuit breaker, a refusing interceptor and a key store
+   * that does not answer have the same answer.
+   */
+  @Test
+  void aReplayOfACommandWithAFieldThisReleaseDoesNotKnow_is503_andCountsNoAttempt()
+      throws Exception {
+    String pid = createProduct();
+    CommandId commandId = CommandId.of(UUID.randomUUID().toString());
+    deadLetterQueue.publish(
+        new DeadLetterPublishRequest(
+            "{\"productId\":\""
+                + pid
+                + "\",\"quantityChange\":5,\"reason\":\"restock\",\"warehouse\":\"north\"}",
+            "AdjustInventory",
+            commandId,
+            StreamId.of(InventoryState.TYPE, AggregateId.of(pid)),
+            IllegalStateException.class.getName(),
+            "transient downstream failure",
+            3,
+            Instant.now(),
+            CorrelationId.of("corr-" + UUID.randomUUID()),
+            UserId.of("admin-1"),
+            null,
+            IdempotencyKey.scopedTo("admin-1", UUID.randomUUID().toString())));
+    for (boolean force : new boolean[] {false, true}) {
+      retry(commandId, force, "ops-1")
+          .statusCode(503)
+          .header("Retry-After", equalTo("5"))
+          .body("outcome", equalTo("NOT_COUNTED"))
+          .body("message", containsString("no attempt was counted"));
+    }
+
+    var entry = deadLetterQueue.find(commandId);
+    assertThat(entry).as("the entry stays for a release that knows the field").isPresent();
+    assertThat(entry.get().dlqAttempts()).as("the replay is not counted").isZero();
+    assertThat(inventoryAdjustments(pid)).isZero();
+  }
+
+  /**
+   * The dead-letter queue's table cannot be read, as during an outage of the database, in which the
+   * queue lives too: the endpoint answers {@code 500} with the same generic body in the three apps.
+   * The event store's own message goes to the log and not to the client.
+   */
+  @Test
+  void aQueueThatCannotBeRead_is500_andTheAnswerDoesNotQuoteTheException() throws Exception {
+    CommandId commandId = CommandId.of(UUID.randomUUID().toString());
+    String path = "/api/admin/dead-letters/" + commandId.value() + "/retry";
+    renameTable("dead_letter_queue", "dead_letter_queue_away");
+    try {
+      retry(commandId, false, "ops-1")
+          .statusCode(500)
+          .body("status", equalTo(500))
+          .body("error", equalTo("Internal Server Error"))
+          .body("path", equalTo(path))
+          .body("timestamp", notNullValue())
+          .body("size()", equalTo(4));
+    } finally {
+      renameTable("dead_letter_queue_away", "dead_letter_queue");
+    }
+  }
+
+  private void renameTable(String from, String to) throws Exception {
+    try (Connection conn = dataSource.getConnection();
+        PreparedStatement ps = conn.prepareStatement("ALTER TABLE " + from + " RENAME TO " + to)) {
+      ps.execute();
+      if (!conn.getAutoCommit()) {
+        conn.commit();
+      }
+    }
   }
 
   @Test

@@ -5,11 +5,13 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
  *
  * A command is answered as soon as its events are stored, and the live feed
  * announces them within a second. The lists the pages show are read models,
- * written by projections that poll the event store: every five seconds plus
- * up to one second of jitter by default (`streamrune.polling-interval` and
+ * written by projections that read the event store on their own. An append
+ * wakes them, usually within a fraction of a second. A projection that missed
+ * the notification reads after its polling interval, five seconds plus up to
+ * one second of jitter by default (`streamrune.polling-interval` and
  * `streamrune.polling-jitter` on the backend). A list read right after a
- * command, or right after the frame that announces its event, is therefore
- * often the list as it was before.
+ * command, or right after the frame that announces its event, can therefore
+ * be the list as it was before.
  *
  * So a change to a query key is followed by one read at once and by a short
  * series of re-reads at set moments. The series starts again from the last change to
@@ -20,9 +22,9 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
  * When a list is read again, in milliseconds after the last change to its key.
  *
  * - 2 s: the feed and the saga are through; a list that is not a projection
- *   (the saga list) and a projection that polled early have the change.
- * - 7 s: the latest moment the default projection can be, five seconds of
- *   polling, one of jitter and the second the frame took to arrive.
+ *   (the saga list) and a projection that an append woke have the change.
+ * - 7 s: the latest a projection that missed the notification can be, five
+ *   seconds of polling, one of jitter and the second the frame took to arrive.
  * - 15 s and 30 s: a projection that is late: a poll that failed and is
  *   repeated after its backoff, a paused container, a polling interval
  *   configured well above the default.

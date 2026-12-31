@@ -25,7 +25,8 @@ for example `fix(spring-app): return 404 for an unknown order`. Run
 ## Building
 
 The demo builds against the StreamRune release that `gradle/libs.versions.toml` names, which
-Gradle downloads from Maven Central:
+Gradle downloads from StreamRune's own Maven repository, `https://maven.streamrune.com` (the root
+`build.gradle.kts` declares it beside Maven Central, for the group `org.streamrune` only):
 
     ./gradlew build
 

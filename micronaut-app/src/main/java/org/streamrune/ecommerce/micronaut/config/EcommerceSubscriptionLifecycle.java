@@ -1,16 +1,18 @@
 package org.streamrune.ecommerce.micronaut.config;
 
 import io.micronaut.context.event.ApplicationEventListener;
+import io.micronaut.context.event.ShutdownEvent;
 import io.micronaut.context.event.StartupEvent;
 import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.order.Ordered;
-import jakarta.annotation.PreDestroy;
+import io.micronaut.runtime.event.annotation.EventListener;
 import jakarta.inject.Singleton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.streamrune.core.EventStore;
 import org.streamrune.core.projection.OffsetStore;
-import org.streamrune.core.subscription.EventListener;
+import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.tracing.StreamRuneTracing;
@@ -34,7 +36,7 @@ import org.streamrune.runtime.SubscriptionHealthContributor;
  * OrderFulfillmentSaga} or {@link PaymentProcessManager}), so they cannot be auto-started by {@link
  * org.streamrune.micronaut.StreamRuneLifecycle}. This bean mirrors the Spring wiring in {@code
  * StreamRuneConfig}: build a {@link PollingEventSubscription}, call {@code start()}, and stop it on
- * shutdown.
+ * {@link ShutdownEvent}.
  *
  * <p>The saga runner itself is a bean ({@code StreamRuneFactory#orderFulfillmentSagaRunner}), so
  * that the framework starts its compensation retry sweeper and arms its key-age guard; this bean
@@ -54,6 +56,14 @@ import org.streamrune.runtime.SubscriptionHealthContributor;
  * health check lists it with its {@code role}: {@code LEADING} or {@code STANDBY}. Every
  * subscription also takes the integration's {@link StreamRuneTracing} bean, and starts a {@code
  * subscription/<name>/deliver} span for each batch it delivers.
+ *
+ * <p>An append wakes every subscription through the framework's {@link AppendSignal}: this bean
+ * hands it to the process managers' subscriptions, and the saga's takes it from its runner. The
+ * polling interval of 500 ms covers a notification that got lost, and it spaces a standby's
+ * attempts to take the lease. The saga states {@code startAt(BEGINNING)}: on a database it has
+ * never run on it begins at the first event, because every order of this shop is its to fulfill.
+ * The framework asks for this decision, because a saga that begins on history sends commands for
+ * every past event.
  *
  * <p>It also starts and closes the demo's own {@link DeadLetterRetryRunner} (see {@code
  * StreamRuneFactory#deadLetterRetryRunner}): an application-supplied runner replaces the
@@ -88,6 +98,13 @@ public class EcommerceSubscriptionLifecycle
   private final OrderShipmentProcessManager orderShipmentProcessManager;
   private final DeadLetterRetryRunner deadLetterRetryRunner;
   private final SubscriptionLeadership leadership;
+
+  /**
+   * Wakes the subscriptions when an event is appended. The framework's bean listens for the event
+   * store's {@code NOTIFY}.
+   */
+  private final AppendSignal appendSignal;
+
   private final SubscriptionHealthContributor health;
   private final StreamRuneTracing tracing;
 
@@ -106,6 +123,7 @@ public class EcommerceSubscriptionLifecycle
       OrderShipmentProcessManager orderShipmentProcessManager,
       DeadLetterRetryRunner deadLetterRetryRunner,
       @Nullable SubscriptionLeadership leadership,
+      AppendSignal appendSignal,
       SubscriptionHealthContributor health,
       StreamRuneTracing tracing) {
     this.eventStore = eventStore;
@@ -117,6 +135,7 @@ public class EcommerceSubscriptionLifecycle
     this.orderShipmentProcessManager = orderShipmentProcessManager;
     this.deadLetterRetryRunner = deadLetterRetryRunner;
     this.leadership = leadership != null ? leadership : SubscriptionLeadership.NOOP;
+    this.appendSignal = appendSignal;
     this.health = health;
     this.tracing = tracing;
   }
@@ -147,6 +166,8 @@ public class EcommerceSubscriptionLifecycle
             .config(SubscriptionConfig.pollingOnly(java.time.Duration.ofMillis(500)))
             // Delivers under the saga runner's lease, and takes it.
             .sagaRunner(orderFulfillmentSagaRunner)
+            // Every order of this shop is the saga's to fulfill, from the first event on.
+            .startAt(StartPosition.BEGINNING)
             .healthContributor(health)
             .tracing(tracing)
             .build();
@@ -164,6 +185,7 @@ public class EcommerceSubscriptionLifecycle
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(java.time.Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(paymentProcessManager)
             .leadership(leadership)
             .healthContributor(health)
@@ -186,8 +208,15 @@ public class EcommerceSubscriptionLifecycle
     LOG.info("StreamRune: started the demo's DeadLetterRetryRunner");
   }
 
-  @PreDestroy
-  public void close() {
+  /**
+   * Micronaut publishes {@link ShutdownEvent} before it destroys the first bean, so the connection
+   * pool is still open and every subscription gives its lease back: the next start, or another
+   * backend, leads at once. The framework stops its own runners, the leadership and the command bus
+   * after the listeners of the application. A {@code @PreDestroy} method would run after that: the
+   * subscriptions would go on without their leases, and their commands would be refused.
+   */
+  @EventListener
+  void onShutdown(ShutdownEvent event) {
     closeQuietly(deadLetterRetryRunner, "DeadLetterRetryRunner");
     closeQuietly(orderShipmentSubscription, "order-shipment subscription");
     orderShipmentSubscription = null;
@@ -203,13 +232,15 @@ public class EcommerceSubscriptionLifecycle
   }
 
   /** A started subscription that feeds the listener under a lease named after the subscription. */
-  private PollingEventSubscription processManagerSubscription(String name, EventListener listener) {
+  private PollingEventSubscription processManagerSubscription(
+      String name, org.streamrune.core.subscription.EventListener listener) {
     PollingEventSubscription subscription =
         PollingEventSubscription.builder()
             .subscriptionName(SubscriptionName.of(name))
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(java.time.Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(listener)
             .leadership(leadership)
             .healthContributor(health)

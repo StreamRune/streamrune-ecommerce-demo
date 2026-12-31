@@ -2,10 +2,14 @@ package org.streamrune.ecommerce.commands.upcaster;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.streamrune.core.types.EventType;
+import org.streamrune.ecommerce.domain.common.Money;
+import org.streamrune.ecommerce.domain.product.ProductEvent;
+import org.streamrune.test.EventPayloadAssertions;
 
 class ProductCreatedUpcasterTest {
 
@@ -59,5 +63,22 @@ class ProductCreatedUpcasterTest {
     Map<String, Object> v2 = upcaster.upcast(v1, 1);
 
     assertThat(v2).containsEntry("category", "Uncategorized");
+  }
+
+  @Test
+  void aStoredV1Payload_bindsToTheCurrentRecord() {
+    // Reads the JSON and binds the result as the event store does, so a misspelled key or a value
+    // of the wrong type fails here and not on the first load of an old product.
+    ProductEvent.ProductCreated created =
+        EventPayloadAssertions.assertUpcastBinds(
+            upcaster,
+            """
+            {"productId": "p-legacy", "name": "Old Widget", "description": "Pre-category product",
+             "price": {"amount": 9.99, "currency": "USD"}}""",
+            1,
+            ProductEvent.ProductCreated.class);
+
+    assertThat(created.category()).isEqualTo("Uncategorized");
+    assertThat(created.price()).isEqualTo(Money.usd(new BigDecimal("9.99")));
   }
 }

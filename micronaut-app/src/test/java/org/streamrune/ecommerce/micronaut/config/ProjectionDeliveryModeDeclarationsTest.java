@@ -19,13 +19,11 @@ import org.streamrune.core.projection.ProjectionDeliveryMode;
 import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.projection.ReadModelStore;
-import org.streamrune.core.tracing.StreamRuneTracing;
 import org.streamrune.core.types.ProjectionName;
 import org.streamrune.ecommerce.projections.AuditProjection;
 import org.streamrune.integration.ProjectionRoutes;
 import org.streamrune.integration.ReadModelStores;
 import org.streamrune.micronaut.ProjectionFactory;
-import org.streamrune.micronaut.StreamRuneMicronautProperties;
 import org.streamrune.runtime.MultiProjectionRunner;
 import org.streamrune.test.InMemoryCryptoEngine;
 import org.streamrune.test.InMemoryEventStore;
@@ -107,11 +105,9 @@ class ProjectionDeliveryModeDeclarationsTest {
   }
 
   @Test
-  void discovery_buildsTheDemoShape_overOneReadModelStore() {
+  void discovery_routesTheDemoShape_overOneReadModelStore() {
     var processor = new InMemoryProjectionRepository();
-    try (var runner = discover(processor, demoProjections(processor, processor, "none"))) {
-      assertThat(runner).isNotNull();
-    }
+    assertThat(discover(processor, demoProjections(processor, processor, "none"))).isNotNull();
   }
 
   /**
@@ -148,35 +144,19 @@ class ProjectionDeliveryModeDeclarationsTest {
   }
 
   /**
-   * The framework's CONTINUOUS discovery, with {@code processor}'s store as the single read-model
-   * store bean and no leadership bean.
+   * The framework's discovery and routing of the projections, with {@code processor}'s store as the
+   * single read-model store bean. It routes every registration and refuses a projection over a
+   * repository no store owns.
    */
-  private static MultiProjectionRunner discover(
+  private static ProjectionRoutes discover(
       InMemoryProjectionRepository processor, List<Projection> projections) {
-    var factory = new ProjectionFactory();
-    // The routes are a bean of their own: they route every registration (and refuse a projection
-    // over a repository no store owns); the runner is then built from them.
-    ProjectionRoutes routes =
-        factory.projectionRoutes(
+    return new ProjectionFactory()
+        .projectionRoutes(
             projections,
             emptyEnvironment(),
             new ReadModelStores("postgres", () -> Optional.of(store(processor)), List::of),
             subscriptionCheckpoint(),
             null);
-    return factory.multiProjectionRunner(
-        projections,
-        new InMemoryEventStore(
-            new StreamRuneFactory().eventTypeRegistry(), new InMemoryCryptoEngine()),
-        () -> routes,
-        List.of(),
-        null,
-        null,
-        null,
-        null,
-        StreamRuneMicronautProperties.withDefaults(),
-        emptyEnvironment(),
-        StreamRuneTracing.NOOP,
-        null);
   }
 
   /** An environment with no streamrune.* overrides: every annotation value stands. */

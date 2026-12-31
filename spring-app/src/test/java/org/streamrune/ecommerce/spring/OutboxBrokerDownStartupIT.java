@@ -43,10 +43,11 @@ import org.testcontainers.rabbitmq.RabbitMQContainer;
  * own read of the queue is the only consumer. The app must start, answer {@code /actuator/health}
  * with {@code UP} and accept a command whose event the outbox carries. The entry stays {@code
  * PENDING}: the relay's attempt fails as a transport failure, recorded in {@code last_error} and
- * not counted in {@code attempts}, the relay stays alive and {@code UP}, and {@code
- * streamrune.outbox.pending} counts the entry. Then RabbitMQ starts on that very port, and the
- * entry is delivered and reaches the queue once. The store counts the delivery itself as the
- * entry's one attempt; a refused attempt counted against the entry would show above it.
+ * not counted in {@code attempts}, the relay stays alive, its health block reads {@code DEGRADED}
+ * while the component stays {@code UP}, and {@code streamrune.outbox.pending} counts the entry.
+ * Then RabbitMQ starts on that very port, and the entry is delivered and reaches the queue once.
+ * The store counts the delivery itself as the entry's one attempt; a refused attempt counted
+ * against the entry would show above it.
  *
  * <p>The relay retries a transport failure on a backoff that grows towards 60 seconds while the
  * failures last, so the delivery after the broker starts waits for the entry's next attempt, which
@@ -152,10 +153,11 @@ class OutboxBrokerDownStartupIT {
             });
 
     Health relay = app.getBean(StreamRuneHealthIndicator.class).health();
-    assertThat(relay.getStatus()).isEqualTo(Status.UP);
+    assertThat(relay.getStatus()).as("a broker outage is not the app's").isEqualTo(Status.UP);
     assertThat(relay.getDetails().get("relay.outbox-relay"))
         .asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.MAP)
-        .containsEntry("status", "UP")
+        .containsEntry("status", "DEGRADED")
+        .containsEntry("deliveries", "the last batch failed on the transport; its entries wait")
         .containsEntry("started", true)
         .containsEntry("alive", true)
         .containsEntry("consecutiveFailures", 0);
@@ -185,6 +187,15 @@ class OutboxBrokerDownStartupIT {
     assertThat(messagesWithId(delivered.entryId()))
         .as("the broker received the entry once")
         .isEqualTo(1);
+    assertThat(
+            app.getBean(StreamRuneHealthIndicator.class)
+                .health()
+                .getDetails()
+                .get("relay.outbox-relay"))
+        .asInstanceOf(org.assertj.core.api.InstanceOfAssertFactories.MAP)
+        .as("a delivery ends the degraded state")
+        .containsEntry("status", "UP")
+        .doesNotContainKey("deliveries");
   }
 
   /** Starts the app with the broker at {@code localhost:brokerPort}. */

@@ -129,6 +129,12 @@ function DeadLetterCard({ locked }: { locked: boolean }) {
       );
       return true;
     }
+    if (err instanceof ApiError && err.status === 503 && err.reason === "NOT_COUNTED") {
+      // The replay ended for a cause outside the command, an open circuit breaker or an outage for
+      // example. The backend's message lists the causes and says that no attempt was counted.
+      toast.error(err.detail);
+      return true;
+    }
     if (err instanceof ApiError && err.status === 422 && err.reason === "NOT_ROUTED") {
       // The backend's command bus names the command and routes it to no decider: another command
       // bus of the application dead-lettered it, and a retry here never runs it.

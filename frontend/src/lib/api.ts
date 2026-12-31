@@ -446,7 +446,9 @@ export function fetchDeadLetters(): Promise<DeadLetterEntry[]> {
  * without an idempotency key, or its key may already be gone from the inbox) —
  * its `detail` says what to check, and `force` replays the entry anyway
  * (`discardDeadLetter` removes it instead); `404`
- * when the entry is gone; `503` while the command bus admits nothing more.
+ * when the entry is gone; `503` while the command bus admits nothing more, or
+ * when the replay ended for a cause outside the command (`NOT_COUNTED`: an open
+ * circuit breaker, an outage) — its `detail` names the possible causes.
  */
 export function retryDeadLetter(
   commandId: string,

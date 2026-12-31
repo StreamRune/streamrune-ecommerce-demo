@@ -52,16 +52,19 @@ public record InventoryView(
     String productId, String productName, int available, int reserved, int committed) {}
 ```
 
-and `projections/src/main/java/org/streamrune/ecommerce/projections/InventoryProjection.java`, which follows the pattern of `ProductProjection` and `OrderProjection`:
+and `projections/src/main/java/org/streamrune/ecommerce/projections/InventoryProjection.java`, which reads the same way as `ProductProjection` and `OrderProjection` and differs in how it reaches its rows:
 
 ```java
 package org.streamrune.ecommerce.projections;
 
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 import org.streamrune.core.EventEnvelope;
 import org.streamrune.core.projection.BaseProjection;
 import org.streamrune.core.projection.ProjectionRepository;
+import org.streamrune.core.projection.ReadModelRows;
 import org.streamrune.ecommerce.domain.inventory.InventoryEvent;
 import org.streamrune.ecommerce.domain.product.ProductEvent;
 import org.streamrune.ecommerce.queries.dto.InventoryView;
@@ -73,6 +76,11 @@ import org.streamrune.ecommerce.queries.dto.InventoryView;
  * ProductProjection}, it changes only a row whose product it has seen created: the inventory
  * endpoints refuse a product the catalogue does not hold, so its {@code ProductCreated} comes first
  * in the global stream. A refused reservation changes no count.
+ *
+ * <p>An order changes the row of each of its products when it reserves the units and again when it
+ * ships or is cancelled, and a popular product collects such events from many orders. So the
+ * projection loads the rows of a batch once, applies the events to them in memory and writes each
+ * changed row once.
  */
 public class InventoryProjection extends BaseProjection {
 
@@ -82,12 +90,14 @@ public class InventoryProjection extends BaseProjection {
 
   @Override
   public void process(List<EventEnvelope> events) {
+    ReadModelRows<InventoryView> rows = loadRows(changedProducts(events), InventoryView.class);
     for (var envelope : events) {
       switch (envelope.event()) {
         case ProductEvent.ProductCreated e ->
-            save(e.productId(), new InventoryView(e.productId(), e.name(), 0, 0, 0));
+            rows.put(e.productId(), new InventoryView(e.productId(), e.name(), 0, 0, 0));
         case InventoryEvent.StockReserved e ->
             update(
+                rows,
                 e.productId(),
                 v ->
                     new InventoryView(
@@ -98,6 +108,7 @@ public class InventoryProjection extends BaseProjection {
                         v.committed()));
         case InventoryEvent.StockReleased e ->
             update(
+                rows,
                 e.productId(),
                 v ->
                     new InventoryView(
@@ -108,6 +119,7 @@ public class InventoryProjection extends BaseProjection {
                         v.committed()));
         case InventoryEvent.ReservationConfirmed e ->
             update(
+                rows,
                 e.productId(),
                 v ->
                     new InventoryView(
@@ -118,6 +130,7 @@ public class InventoryProjection extends BaseProjection {
                         v.committed() + e.quantity()));
         case InventoryEvent.ShipmentReceived e ->
             update(
+                rows,
                 e.productId(),
                 v ->
                     new InventoryView(
@@ -128,6 +141,7 @@ public class InventoryProjection extends BaseProjection {
                         v.committed()));
         case InventoryEvent.InventoryAdjusted e ->
             update(
+                rows,
                 e.productId(),
                 v ->
                     new InventoryView(
@@ -139,11 +153,24 @@ public class InventoryProjection extends BaseProjection {
         default -> {}
       }
     }
+    writeRows(rows);
   }
 
-  /** Rewrites the row of a product the projection has seen created. */
-  private void update(String productId, UnaryOperator<InventoryView> change) {
-    findById(productId, InventoryView.class).ifPresent(v -> save(productId, change.apply(v)));
+  /** The products whose inventory the batch changes: the rows it needs. */
+  private static Set<String> changedProducts(List<EventEnvelope> events) {
+    var ids = new LinkedHashSet<String>();
+    for (var envelope : events) {
+      if (envelope.event() instanceof InventoryEvent e) {
+        ids.add(e.productId());
+      }
+    }
+    return ids;
+  }
+
+  /** Changes the row of a product the projection has seen created. */
+  private static void update(
+      ReadModelRows<InventoryView> rows, String productId, UnaryOperator<InventoryView> change) {
+    rows.get(productId).ifPresent(v -> rows.put(productId, change.apply(v)));
   }
 
   public InventoryView get(String productId) {
@@ -155,6 +182,10 @@ public class InventoryProjection extends BaseProjection {
   }
 }
 ```
+
+**One read and one write per batch.** A projection receives its events in batches. `ProductProjection` and `OrderProjection` read and write one row for each event. That is the simplest form, and the one to start with. The inventory has a reason to do more. Every line of every order reserves stock and then confirms or releases it, and orders share products, so a batch often holds many events of one row. `loadRows(ids, type)` of `BaseProjection` reads all rows of the batch with one call and returns them as `ReadModelRows`. The projection applies the events to these rows in order: `rows.get(id)` answers with what the batch has made of the row so far, and `rows.put(id, value)` changes it. Neither calls the database. `writeRows(rows)` then writes each changed row once. The three calls run in the transaction of the batch, like `findById` and `save` do, so the rows and the checkpoint still commit together.
+
+`rows.get(id)` refuses an id the batch did not load, so a forgotten id fails the first test that touches it. `changedProducts` collects the ids with `productId()`, the accessor that Chapter 11 declares on `InventoryEvent`. A `ProductCreated` needs no read, because `put` sets the row whatever was there. The framework's guide explains the bulk methods under [Reading and writing a batch at once](https://github.com/StreamRune/streamrune/blob/main/docs/guide/read-model-stores.md#reading-and-writing-a-batch-at-once).
 
 The projection applies each event's own quantity: `StockReserved` and `StockReleased` carry the order's quantity, and `ReservationConfirmed` carries the quantity that order reserved, not the product's whole reserved pool, so the counters stay right while several orders hold stock at one product.
 
@@ -175,6 +206,7 @@ public MultiProjectionRunner projectionRunner(
     EventStore eventStore,
     @Qualifier("streamRuneDefaultReadModelStore") ReadModelStore readModelStore,
     StreamRuneProperties properties,
+    AppendSignal appendSignal,
     ProductProjection productProjection,
     OrderProjection orderProjection,
     CustomerProjection customerProjection,
@@ -186,6 +218,7 @@ public MultiProjectionRunner projectionRunner(
       MultiProjectionRunner.builder()
           .eventStore(eventStore)
           .subscriptionConfig(projectionPolling(properties))
+          .appendSignal(appendSignal)
           .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
           .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
           // Every TRANSACTIONAL_LOCAL registration below reads its checkpoint from, and commits
@@ -751,6 +784,8 @@ import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
@@ -1180,7 +1215,7 @@ public class StreamRuneConfig {
   }
 
   /**
-   * How often each projection reads the event store for new events: {@code
+   * How long a projection waits for an append before it reads the event store anyway: {@code
    * streamrune.polling-interval} plus up to {@code streamrune.polling-jitter} of jitter, five
    * seconds and one second unless configured. They are the two properties the framework's own
    * projection runner reads in the Quarkus and Micronaut apps; this app builds its runner itself,
@@ -1203,6 +1238,10 @@ public class StreamRuneConfig {
    * readModelStore.checkpointTarget()}, the pair of the two; the startup check verifies that every
    * {@code TRANSACTIONAL_LOCAL} projection writes to that store's repository, and each one does.
    *
+   * <p>{@code appendSignal(...)} wakes the projections when an event is appended. The bean is the
+   * framework's: on PostgreSQL it listens for the event store's {@code NOTIFY}. A projection then
+   * reads at once, and its polling interval covers a notification that got lost.
+   *
    * <p>{@code leadership(...)} gives each projection a lease named after it, the name it is
    * registered under: with more than one backend on the database one of them reads the events and
    * writes the projection's read model, and the others stand by. {@code healthContributor(...)}
@@ -1214,6 +1253,7 @@ public class StreamRuneConfig {
       EventStore eventStore,
       @Qualifier("streamRuneDefaultReadModelStore") ReadModelStore readModelStore,
       StreamRuneProperties properties,
+      AppendSignal appendSignal,
       ProductProjection productProjection,
       OrderProjection orderProjection,
       CustomerProjection customerProjection,
@@ -1225,6 +1265,7 @@ public class StreamRuneConfig {
         MultiProjectionRunner.builder()
             .eventStore(eventStore)
             .subscriptionConfig(projectionPolling(properties))
+            .appendSignal(appendSignal)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
             // Every TRANSACTIONAL_LOCAL registration below reads its checkpoint from, and commits
@@ -1398,12 +1439,19 @@ public class StreamRuneConfig {
    * {@code subscription.order-fulfillment-saga}, with its {@code role}: {@code LEADING} or {@code
    * STANDBY}.
    *
-   * <p>Uses a 500 ms polling interval (matching the Quarkus/Micronaut wiring) so that the
-   * multi-step saga chain (OrderPlaced → payment → stock → ConfirmOrder) completes well within the
-   * 15-second window that integration tests await for {@code CONFIRMED}; the interval also spaces a
-   * standby's attempts to take the lease. It depends on {@link #orderFulfillmentTimeoutRunner}, so
-   * it is closed before that runner stops: a runner that stops while this backend leads logs a
-   * warning, and closing the subscription first ends the lead.
+   * <p>{@code startAt(BEGINNING)} says where the saga begins on a database it has never run on: at
+   * the first event. Every order of this shop is the saga's to fulfill, also one stored before the
+   * saga first started. The framework asks for this decision, because a saga that begins on history
+   * sends commands for every past event.
+   *
+   * <p>An append wakes this subscription too: the framework hands its {@code AppendSignal} to every
+   * {@code SagaRunner} bean, and the subscription takes it from the runner. The polling interval of
+   * 500 ms covers a notification that got lost, and it spaces a standby's attempts to take the
+   * lease. The Quarkus and Micronaut apps wire it alike.
+   *
+   * <p>The subscription depends on {@link #orderFulfillmentTimeoutRunner}, so it is closed before
+   * that runner stops: a runner that stops while this backend leads logs a warning, and closing the
+   * subscription first ends the lead.
    */
   @Bean(destroyMethod = "close")
   @DependsOn("orderFulfillmentTimeoutRunner")
@@ -1419,6 +1467,7 @@ public class StreamRuneConfig {
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
             .sagaRunner(orderFulfillmentSagaRunner)
+            .startAt(StartPosition.BEGINNING)
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
             .build();
     subscription.start();
@@ -1446,13 +1495,15 @@ public class StreamRuneConfig {
    * payments, and the others stand by. {@code healthContributor(...)} lists it in the health
    * details with its {@code role}.
    *
-   * <p>Uses a 500 ms polling interval (matching the Quarkus/Micronaut wiring) so that the payment
-   * capture leg of the saga completes promptly.
+   * <p>{@code appendSignal(...)} wakes the subscription when an event is appended, so a payment is
+   * captured promptly. The polling interval of 500 ms covers a notification that got lost, and it
+   * spaces a standby's attempts to take the lease. The Quarkus and Micronaut apps wire it alike.
    */
   @Bean(destroyMethod = "close")
   public PollingEventSubscription paymentProcessSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       PaymentProcessManager paymentProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health) {
@@ -1462,6 +1513,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(paymentProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
@@ -1498,6 +1550,7 @@ public class StreamRuneConfig {
   public PollingEventSubscription orderCancellationSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       OrderCancellationProcessManager orderCancellationProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health) {
@@ -1508,6 +1561,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(orderCancellationProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
@@ -1532,6 +1586,7 @@ public class StreamRuneConfig {
   public PollingEventSubscription orderShipmentSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       OrderShipmentProcessManager orderShipmentProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health) {
@@ -1541,6 +1596,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(orderShipmentProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
@@ -1598,7 +1654,7 @@ implementation(libs.slf4j.api)
 
 ### Step 4: Wire the RabbitMQ Publisher
 
-The outbox exists so that a command does not depend on the broker: its integration events are written in the command's own transaction, and the relay delivers them later. The application's startup should not depend on the broker either. A `RabbitMqOutboxPublisher` publishes on a channel it is given when it is built — and a channel needs an open connection — so the demo builds it on the first publish, not at startup. Create `commands/src/main/java/org/streamrune/ecommerce/commands/integration/LazyRabbitMqOutboxPublisher.java`:
+The outbox exists so that a command does not depend on the broker: its integration events are written in the command's own transaction, and the relay delivers them later. The application's startup should not depend on the broker either. A `RabbitMqOutboxPublisher` needs an open connection when it is built, so the demo builds it on the first publish, not at startup. Create `commands/src/main/java/org/streamrune/ecommerce/commands/integration/LazyRabbitMqOutboxPublisher.java`:
 
 ```java
 package org.streamrune.ecommerce.commands.integration;
@@ -1632,9 +1688,9 @@ import org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher;
  * <p>A command's integration events are written to the outbox in the command's own transaction; the
  * relay ({@code OutboxPoller}) hands them to this publisher later. Nothing about a command depends
  * on the broker, so neither does the application's startup: the constructor opens nothing. The
- * first {@link #publishBatch} opens the connection, opens the publisher's channel, declares the
- * topology on it and builds a {@link RabbitMqOutboxPublisher} on that channel, which publishes this
- * batch and every later one.
+ * first {@link #publishBatch} opens the connection, declares the topology on a channel of its own
+ * and builds a {@link RabbitMqOutboxPublisher} on the connection, which publishes this batch and
+ * every later one.
  *
  * <p>While the broker cannot be reached, every entry of a batch fails with a {@link
  * BrokerUnreachableException} and nothing is handed to a broker. {@link #classifyFailure} reports
@@ -1650,7 +1706,10 @@ import org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher;
  * broker restart or a network failure the client reconnects by itself and reopens the same channel
  * in confirm mode, with the confirm and return listeners the publisher registered, so a later
  * outage needs nothing from this class. Automatic recovery covers a connection that was established
- * once; a first connection that fails is this class's to retry, on the relay's next attempt.
+ * once; a first connection that fails is this class's to retry, on the relay's next attempt. The
+ * broker can also close a channel alone, when a message goes to an exchange that does not exist for
+ * example. No recovery of the client reopens that one; the {@link RabbitMqOutboxPublisher} has the
+ * connection, not a channel, and opens a new channel at its next publish.
  *
  * <p><b>The factory bounds the connect.</b> The relay's publish deadline bounds nothing while the
  * connection opens: the attempt blocks for the factory's connection timeout plus its handshake
@@ -1659,7 +1718,10 @@ import org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher;
  * 70 s per poll cycle, with the claimed batch {@code IN_PROGRESS} — out of {@code
  * streamrune.outbox.pending} and the outbox listing of {@code PENDING} entries. The apps therefore
  * set {@link #CONNECTION_TIMEOUT} and {@link #HANDSHAKE_TIMEOUT}, 10 s each. A refused connection
- * (no broker listening) fails at once.
+ * (no broker listening) fails at once. Opening a channel and declaring the topology wait for the
+ * broker's answer too, 10 minutes by the client's default, for which the apps set {@link
+ * #CHANNEL_RPC_TIMEOUT}. Closing the connection, after such a failure or at shutdown, waits at most
+ * as long for a broker that is silent.
  *
  * <p>The in-flight horizon is the one the {@link RabbitMqOutboxPublisher} reports once built — its
  * {@link RabbitMqOutboxPublisher#DEFAULT_PUBLISH_BLOCK_BUDGET default publish-block budget} plus
@@ -1675,7 +1737,7 @@ import org.streamrune.outbox.rabbitmq.RabbitMqOutboxPublisher;
  */
 public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoCloseable {
 
-  /** Declares the exchanges, queues and bindings the publisher's channel publishes to. */
+  /** Declares the exchanges, queues and bindings the publisher publishes to. */
   @FunctionalInterface
   public interface Topology {
 
@@ -1683,7 +1745,7 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
      * Declares the topology on {@code channel}, before the first publish. The declarations must be
      * idempotent: the client's topology recovery repeats them after every reconnect.
      *
-     * @param channel the publisher's channel
+     * @param channel a channel of the publisher's connection
      * @throws IOException if a declaration fails
      */
     void declare(Channel channel) throws IOException;
@@ -1691,10 +1753,10 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
 
   /**
    * The publisher could not get a channel ready, so nothing of the batch was published: the
-   * connection could not be opened, or, on an open connection, the publisher's channel, a topology
-   * declaration or confirm mode failed; or the publisher is closed. The message names the step that
-   * failed, and the cause is the client's own exception, e.g. {@code java.net.ConnectException:
-   * Connection refused}.
+   * connection could not be opened, or, on an open connection, a channel, a topology declaration or
+   * confirm mode failed; or the publisher is closed. The message names the step that failed, and
+   * the cause is the client's own exception, e.g. {@code java.net.ConnectException: Connection
+   * refused}.
    */
   public static final class BrokerUnreachableException extends IOException {
 
@@ -1711,6 +1773,9 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
 
   /** How long the AMQP handshake may take once the TCP connection is open; the apps set it too. */
   public static final Duration HANDSHAKE_TIMEOUT = Duration.ofSeconds(10);
+
+  /** How long opening a channel or a declaration may wait for the broker; the apps set it too. */
+  public static final Duration CHANNEL_RPC_TIMEOUT = Duration.ofSeconds(10);
 
   private static final Logger LOG = LoggerFactory.getLogger(LazyRabbitMqOutboxPublisher.class);
 
@@ -1737,7 +1802,7 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
    * @param connectionFactory the factory of the publisher's own connection: host, port, credentials
    *     and virtual host set, automatic recovery on
    * @param connectionName the client-provided connection name the broker's management UI shows
-   * @param topology declares, on the publisher's channel, what it publishes to
+   * @param topology declares, on a channel of that connection, what the publisher publishes to
    * @param exchange the exchange every entry is published to
    * @param routingKey the routing key every entry is published with
    * @param confirmTimeout how long a publish waits for the broker's confirm
@@ -1846,8 +1911,8 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
   /**
    * Closes the connection, if one was opened. A publish afterwards hands nothing to the broker:
    * with no connection opened yet it fails with a {@link BrokerUnreachableException}; on the closed
-   * connection's channel the {@link RabbitMqOutboxPublisher} fails it as a transport failure. The
-   * application calls it at shutdown, after the relay stopped.
+   * connection the {@link RabbitMqOutboxPublisher} fails it as a transport failure. The application
+   * calls it at shutdown, after the relay stopped.
    */
   @Override
   public void close() {
@@ -1881,11 +1946,12 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
           throw new IOException("the connection has no channel left for the outbox publisher");
         }
         step = "declare the topology";
+        // The channel stays open: the client's topology recovery repeats the declarations on it.
         topology.declare(channel);
         step = "put its channel into confirm mode";
         publisher =
             RabbitMqOutboxPublisher.builder()
-                .channel(channel)
+                .connection(opened)
                 .exchange(exchange)
                 .routingKey(routingKey)
                 .confirmTimeout(confirmTimeout)
@@ -1933,14 +1999,27 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
     return root == failure ? failure.toString() : failure + " (" + root + ")";
   }
 
+  /** The factory's channel RPC timeout, and {@link #CHANNEL_RPC_TIMEOUT} at most. */
+  private Duration closeBound() {
+    Duration configured = Duration.ofMillis(connectionFactory.getChannelRpcTimeout());
+    return configured.isPositive() && configured.compareTo(CHANNEL_RPC_TIMEOUT) < 0
+        ? configured
+        : CHANNEL_RPC_TIMEOUT;
+  }
+
   private String address() {
     return connectionFactory.getHost() + ":" + connectionFactory.getPort();
   }
 
-  private static void closeQuietly(Connection opened) {
+  /**
+   * Closes the connection. {@code Connection.close()} would wait for the broker's answer until the
+   * heartbeat gives a silent broker up; {@code abort} ends the connection once the bound has
+   * passed.
+   */
+  private void closeQuietly(Connection opened) {
     try {
-      opened.close();
-    } catch (IOException | RuntimeException e) {
+      opened.abort((int) closeBound().toMillis());
+    } catch (RuntimeException e) {
       LOG.debug("Closing the outbox publisher's RabbitMQ connection failed", e);
     }
   }
@@ -1949,7 +2028,7 @@ public final class LazyRabbitMqOutboxPublisher implements OutboxPublisher, AutoC
 
 Until it has connected, the publisher fails every entry of a batch with its own `BrokerUnreachableException`, before anything reaches a broker — its message says whether the broker could not be reached or answered and refused a step, such as a topology declaration — and `classifyFailure` reports that as `TRANSPORT`: the relay keeps the entries `PENDING`, records the error in `last_error`, counts no attempt against the retry ladder (`streamrune.outbox.retry-max-attempts`) and tries again on a backoff that grows from one second towards the relay's 60-second cap. Once the broker answers, the next attempt connects, declares the topology and delivers the entries. Every later failure comes from the `RabbitMqOutboxPublisher`, which classifies its own. The relay reads `inFlightHorizon()` when it is built, before any connection, to check the claim lease against it, so the class reports the horizon the `RabbitMqOutboxPublisher` would: its default 30-second publish-block budget plus the confirm timeout. The connect is not part of it: nothing is handed to the broker while the connection opens, and the `RabbitMqOutboxPublisher` checks the relay's deadline before each publish, so a connect that ends past the deadline publishes nothing.
 
-The relay's deadline does not bound the connect itself, so the connection factory must: the apps set a 10-second connection timeout and a 10-second handshake timeout (`CONNECTION_TIMEOUT`, `HANDSHAKE_TIMEOUT`; Spring takes `spring.rabbitmq.connection-timeout` when it is set). A refused connection — no broker listening — fails at once. A broker whose packets are dropped, behind a firewall or at a dead address, would otherwise hold the relay for the client's own 60 seconds plus 10 on every poll cycle, with the claimed entries `IN_PROGRESS` and out of the `PENDING` listing and the backlog gauge below.
+The relay's deadline does not bound the connect itself, so the connection factory must: the apps set a 10-second connection timeout and a 10-second handshake timeout (`CONNECTION_TIMEOUT`, `HANDSHAKE_TIMEOUT`; Spring takes `spring.rabbitmq.connection-timeout` when it is set). They also set `CHANNEL_RPC_TIMEOUT`, 10 seconds for the broker's answer when a channel is opened or something is declared, for which the client would wait 10 minutes. The publisher gives up the connection of a broker that does not answer, and waits at most as long for the close. A refused connection — no broker listening — fails at once. A broker whose packets are dropped, behind a firewall or at a dead address, would otherwise hold the relay for the client's own 60 seconds plus 10 on every poll cycle, with the claimed entries `IN_PROGRESS` and out of the `PENDING` listing and the backlog gauge below.
 
 Then create `spring-app/src/main/java/org/streamrune/ecommerce/spring/config/RabbitMqConfig.java`. This declares the RabbitMQ topology and provides the `OutboxPublisher` bean that the auto-configured `OutboxPoller` uses to actually deliver messages:
 
@@ -2027,7 +2106,7 @@ public class RabbitMqConfig {
   /**
    * The outbox publisher: a {@link LazyRabbitMqOutboxPublisher} that opens its own AMQP connection,
    * with the plain RabbitMQ Java client and automatic recovery switched on, on its first publish,
-   * and then publishes through a {@link RabbitMqOutboxPublisher} on a channel only it uses.
+   * and then publishes through a {@link RabbitMqOutboxPublisher} on a connection only it uses.
    *
    * <p>Nothing is opened at startup, so the application starts and serves commands while the broker
    * is down. A command's integration events wait in the outbox: each publish attempt fails with a
@@ -2056,6 +2135,9 @@ public class RabbitMqConfig {
    * handshake timeout. The relay's publish deadline bounds nothing while the publisher connects,
    * and the client's own 60-second connection timeout would let a broker whose packets are dropped
    * hold the relay about 70 seconds per poll cycle, with the claimed entries {@code IN_PROGRESS}.
+   * Opening a channel and each declaration wait at most {@link
+   * LazyRabbitMqOutboxPublisher#CHANNEL_RPC_TIMEOUT} (10 s) for the broker's answer; the client's
+   * default is 10 minutes.
    *
    * <p>The factory takes {@code spring.rabbitmq.host}, {@code port}, {@code username}, {@code
    * password}, {@code virtual-host} and {@code connection-timeout}, the properties Spring AMQP
@@ -2094,6 +2176,7 @@ public class RabbitMqConfig {
                     : LazyRabbitMqOutboxPublisher.CONNECTION_TIMEOUT)
                 .toMillis());
     factory.setHandshakeTimeout((int) LazyRabbitMqOutboxPublisher.HANDSHAKE_TIMEOUT.toMillis());
+    factory.setChannelRpcTimeout((int) LazyRabbitMqOutboxPublisher.CHANNEL_RPC_TIMEOUT.toMillis());
     // The client's default, written out because this is the whole point of a separate connection.
     factory.setAutomaticRecoveryEnabled(true);
     return new LazyRabbitMqOutboxPublisher(
@@ -2106,14 +2189,14 @@ public class RabbitMqConfig {
   }
 
   /**
-   * Declares the exchange, the queue and the binding on the publisher's channel, with the same
+   * Declares the exchange, the queue and the binding on the publisher's connection, with the same
    * arguments as the beans above, before its first publish. Spring AMQP declares those beans
    * lazily, when its own connection is first opened, and nothing in this application opens it
-   * before the outbox's first publish. A publish to an exchange that does not exist makes the
-   * broker close the channel, and a channel closed that way is not reopened by automatic recovery:
-   * every later publish would fail. The declarations are idempotent, and the client's topology
-   * recovery repeats them after a reconnect, so a broker that comes back without its definitions
-   * gets them again. The Quarkus and Micronaut apps declare the topology the same way.
+   * before the outbox's first publish. Until the exchange exists and the queue is bound to it, no
+   * entry can be delivered: each waits and is tried again. The declarations are idempotent, and the
+   * client's topology recovery repeats them after a reconnect, so a broker that comes back without
+   * its definitions gets them again. The Quarkus and Micronaut apps declare the topology the same
+   * way.
    */
   static void declareTopology(Channel channel) throws IOException {
     channel.exchangeDeclare(EXCHANGE, "topic", /* durable= */ true);
@@ -2128,20 +2211,20 @@ public class RabbitMqConfig {
 }
 ```
 
-The `TopicExchange` is `streamrune.events` (durable, not auto-delete). The queue is `streamrune.integration` (durable). The binding pattern `integration.#` routes any routing key prefixed with `integration.` (or exactly `integration`) to that queue — so the routing key `integration.event` used by the publisher lands there. The `notifications-service` subscribes to the same queue. Spring AMQP declares the three topology beans, but lazily: only when its own connection is first opened. Nothing in this app opens that connection before the outbox's first publish, and a publish to an exchange that does not exist makes the broker close the publisher's channel for good. So the publisher declares the same exchange, queue and binding on its own channel before its first publish (`declareTopology`) — with the same arguments as the beans, so the declarations agree — exactly as the Quarkus and Micronaut apps do. `RabbitMqConfigTopologyIT` runs the bean method against a fresh broker and expects the first publish to be confirmed and waiting in the queue.
+The `TopicExchange` is `streamrune.events` (durable, not auto-delete). The queue is `streamrune.integration` (durable). The binding pattern `integration.#` routes any routing key prefixed with `integration.` (or exactly `integration`) to that queue — so the routing key `integration.event` used by the publisher lands there. The `notifications-service` subscribes to the same queue. Spring AMQP declares the three topology beans, but lazily: only when its own connection is first opened. Nothing in this app opens that connection before the outbox's first publish, and until the exchange exists and the queue is bound to it, no entry can be delivered. So the publisher declares the same exchange, queue and binding on its own connection before its first publish (`declareTopology`) — with the same arguments as the beans, so the declarations agree — exactly as the Quarkus and Micronaut apps do. `RabbitMqConfigTopologyIT` runs the bean method against a fresh broker and expects the first publish to be confirmed and waiting in the queue.
 
 **Why the publisher gets its own connection.** It is tempting to write `connectionFactory.createConnection().createChannel(false)` with the Spring AMQP `ConnectionFactory` that `spring-boot-starter-rabbitmq` already provides. Don't. Spring AMQP switches the client's automatic recovery off and hands out channels behind a caching proxy. When the broker restarts or the network drops, the proxy quietly opens a fresh channel on the next call — without confirm mode and without the confirm and return listeners `RabbitMqOutboxPublisher.build()` registered on the old one. Publishes on that channel still reach the queue, but the broker never confirms them: every entry times out, stays claimed for the 2-minute lease and is published again, over and over, and no entry is ever marked `DELIVERED` until the application restarts.
 
-The plain RabbitMQ Java client with automatic recovery (its default, set explicitly above) reconnects by itself every 5 seconds and reopens the *same* channel object with confirm mode and both listeners restored, so the publisher keeps working. While the broker is down a publish fails before anything is handed off, and the relay tries the entry again on its backoff. A publish already sent when the connection drops gets no confirm: it waits out the confirm timeout, stays claimed until the lease expires, and is then published again — the consumer may see it twice, which is why the `notifications-service` deduplicates by entry id. The Quarkus and Micronaut apps wire the same `LazyRabbitMqOutboxPublisher` (`RabbitMqProducer`, `RabbitMqFactory`). `OutboxBrokerRestartIT` in `spring-app` proves the recovery: it stops and restarts the broker application, writes an outbox entry while the broker is down, and expects that entry to reach `DELIVERED` — which the relay records only after the broker confirms the publish.
+The plain RabbitMQ Java client with automatic recovery (its default, set explicitly above) reconnects by itself every 5 seconds and reopens the *same* channel object with confirm mode and both listeners restored, so the publisher keeps working. The broker can also close a channel alone and leave the connection open; it does so when a message goes to an exchange that somebody deleted. The client's recovery does not reopen such a channel. That is why the publisher is built with `connection(...)` and not with `channel(...)`: it opens a new channel at its next publish, and the entries are delivered once the exchange is back (`RabbitMqConfigTopologyIT` deletes it and declares it again). While the broker is down a publish fails before anything is handed off, and the relay tries the entry again on its backoff. A publish already sent when the connection drops gets no confirm: it waits out the confirm timeout, stays claimed until the lease expires, and is then published again — the consumer may see it twice, which is why the `notifications-service` deduplicates by entry id. The Quarkus and Micronaut apps wire the same `LazyRabbitMqOutboxPublisher` (`RabbitMqProducer`, `RabbitMqFactory`). `OutboxBrokerRestartIT` in `spring-app` proves the recovery: it stops and restarts the broker application, writes an outbox entry while the broker is down, and expects that entry to reach `DELIVERED` — which the relay records only after the broker confirms the publish.
 
 **The application starts and serves commands while the broker is down, and drains the outbox when it returns.** Nothing at startup connects to RabbitMQ, so the app comes up without it and accepts every command; the integration events wait in `outbox_events`. You can watch it happen:
 
 - The `outbox_events` table holds the waiting entries — `status` `PENDING`, `attempts` `0`, and `last_error` naming the broker, e.g. `RabbitMQ is not reachable at localhost:5672, nothing was published: java.net.ConnectException: Connection refused` (Step 6e reads it; Chapter 14 adds `GET /api/admin/outbox` for it).
 - The relay logs one `WARN` per poll cycle: `Outbox delivery hit a broker-wide TRANSPORT failure for 3 of 3 claimed entries (...) retry deferred by up to ... — escalating toward the 60s cap while the failures last: RabbitMQ is not reachable at ...`.
-- `streamrune.outbox.pending` (`/actuator/metrics/streamrune.outbox.pending`) counts the backlog, and `/actuator/health` stays `UP`: the `relay.outbox-relay` block (Chapter 15) reads `UP`, because a refused publish fails an entry, not the relay's poll cycle.
+- `streamrune.outbox.pending` (`/actuator/metrics/streamrune.outbox.pending`) counts the backlog, and `/actuator/health` stays `UP`: the application serves. The `relay.outbox-relay` block of the health details (Chapter 15) reads `DEGRADED`, with `deliveries` saying `the last batch failed on the transport; its entries wait`, until an entry is delivered. `DEGRADED` never changes the overall status.
 - When the broker answers, the publisher logs `Outbox publisher connected to RabbitMQ at localhost:5672`, the entries are delivered in order, and their rows read `DELIVERED`. An entry that waited longest waits up to the 60-second cap for its next attempt.
 
-A broker that goes away after the publisher connected shows the same way, with the client's own error in `lastError` (the client reconnects by itself). `OutboxBrokerDownStartupIT` in each app proves the startup case: it starts the app with a broker port nothing listens on, expects `UP` health, a command answered `200` and its entry `PENDING` with the refusal recorded and no attempt counted, then starts RabbitMQ on that port and expects the entry `DELIVERED` and on the queue once.
+A broker that goes away after the publisher connected shows the same way, with the client's own error in `lastError` (the client reconnects by itself). `OutboxBrokerDownStartupIT` in each app proves the startup case: it starts the app with a broker port nothing listens on, expects `UP` health, a command answered `200`, its entry `PENDING` with the refusal recorded and no attempt counted, and the relay `DEGRADED`, then starts RabbitMQ on that port and expects the entry `DELIVERED` and on the queue once.
 
 Spring Boot adds a health check of its own for RabbitMQ with `spring-boot-starter-rabbitmq`. It opens Spring AMQP's connection, which the app does not publish on, and would answer `DOWN` for the whole app while the broker is down — taking an app that serves out of a load balancer's rotation. Switch it off in `spring-app/src/main/resources/application.yml`; the outbox's own signals above show the outage:
 
@@ -2341,7 +2424,7 @@ EXPOSE 8090
 ENTRYPOINT ["java", "--enable-preview", "--enable-native-access=ALL-UNNAMED", "-jar", "quarkus-run.jar"]
 ```
 
-Compose runs the service on the JVM. The same code builds into a native image (the README's "GraalVM Native Image" section), which starts in about a second; that build takes minutes, too long for every `docker compose build`.
+Compose runs the service on the JVM. The same code builds into a native image (the README's "GraalVM Native Image" section), which starts in about half a second; that build takes minutes, too long for every `docker compose build`.
 
 **5g. Add the broker, the backend and the notifications service to the Compose file.** The backend runs from the JAR that `bootJar` builds, in a container of its own.
 
@@ -2537,7 +2620,7 @@ To run the backend in Docker instead, build its JAR again after each change and 
 
 ### When delivery fails: replay or skip
 
-An entry that the broker rejects on every attempt (an unroutable message, a payload the consumer's schema refuses) exhausts the retry ladder — `streamrune.outbox.retry-max-attempts`, 10 by default; transport outages never count — and becomes `FAILED`. On this strict channel that entry is still the **head** of its stream: the order's later events stay `PENDING` and are not delivered, the relay logs `stream BLOCKED`, and two gauges show it — `streamrune.outbox.blocked_aggregates` (how many) and `streamrune.outbox.blockage_age_seconds` (for how long; alert on this one).
+An entry whose own message cannot be published, such as one larger than the publisher's `maxMessageSize` (16 MiB by default, RabbitMQ's own limit), exhausts the retry ladder — `streamrune.outbox.retry-max-attempts`, 10 by default — and becomes `FAILED`. What is wrong with the broker or its topology never counts: while the broker is down, the exchange is missing or no queue is bound for the message, the entry stays `PENDING` and is delivered once that is repaired. On this strict channel that entry is still the **head** of its stream: the order's later events stay `PENDING` and are not delivered, the relay logs `stream BLOCKED`, and two gauges show it — `streamrune.outbox.blocked_aggregates` (how many) and `streamrune.outbox.blockage_age_seconds` (for how long; alert on this one).
 
 There are exactly two ways out, both through `OutboxFailedReplayer`:
 
@@ -2558,15 +2641,15 @@ Nothing else releases a blocked stream: `OutboxStore.delete` refuses a `FAILED` 
 
 **`OutboxStatus`** has five values: `PENDING` (awaiting delivery), `IN_PROGRESS` (claimed by the poller — the competing-consumer lease), `DELIVERED` (broker confirmed), `FAILED` (all retries exhausted; terminal until an operator replays or skips it, never pruned), and `SKIPPED` (an operator's audited decision that a `FAILED` entry will never be delivered).
 
-**`OutboxPoller`** runs on its own virtual thread, auto-configured when `streamrune.outbox.enabled=true`. It wakes on a configured interval, atomically claims a batch via `FOR UPDATE SKIP LOCKED`, and invokes the `OutboxPublisher` for each entry. On success it marks the entry `DELIVERED`. On failure it follows a retry policy (exponential backoff) and only marks `FAILED` once `maxAttempts` is exhausted.
+**`OutboxPoller`** runs on its own virtual thread, auto-configured when `streamrune.outbox.enabled=true`. It wakes when an event is appended, and at the latest after a configured interval, atomically claims a batch via `FOR UPDATE SKIP LOCKED`, and invokes the `OutboxPublisher` for each entry. On success it marks the entry `DELIVERED`. On failure it follows a retry policy (exponential backoff). Only a failure of the message itself counts, and the entry is marked `FAILED` once `maxAttempts` is exhausted; a broker outage or a missing exchange or binding counts nothing.
 
 **Ordering mode.** The outbox channel's ordering is a typed choice (`OutboxOrderingMode`), strict by default; strict mode makes `streamId` mandatory.
 
 **Replay or skip.** A `FAILED` entry blocks its aggregate until replayed (in place) or skipped (audited); a skip is not a delivery.
 
-**`RabbitMqOutboxPublisher`** is the `OutboxPublisher` implementation that sends AMQP messages. It puts its channel into confirm mode when it is built; the confirm timeout (30 s) plus its default 30 s publish-block budget give a 60 s in-flight horizon, well below the claim lease (2 min), so a broker timeout causes the poller to retry without losing the entry — and `OutboxPoller` refuses to boot in the first place if the lease does not strictly exceed that horizon. The channel must stay in confirm mode for the publisher's whole life, so it comes from a dedicated, automatically recovering RabbitMQ Java client connection, never from Spring AMQP's caching `ConnectionFactory`, whose recreated channels lose confirm mode after a reconnect.
+**`RabbitMqOutboxPublisher`** is the `OutboxPublisher` implementation that sends AMQP messages. It puts its channel into confirm mode when it is built; the confirm timeout (30 s) plus its default 30 s publish-block budget give a 60 s in-flight horizon, well below the claim lease (2 min), so a broker timeout causes the poller to retry without losing the entry — and `OutboxPoller` refuses to boot in the first place if the lease does not strictly exceed that horizon. The channel must stay in confirm mode for the publisher's whole life, so the publisher opens it itself on a dedicated, automatically recovering RabbitMQ Java client connection (`connection(...)`), never from Spring AMQP's caching `ConnectionFactory`, whose recreated channels lose confirm mode after a reconnect.
 
-**`LazyRabbitMqOutboxPublisher`** opens that connection and builds the `RabbitMqOutboxPublisher` on the first publish, so the application starts and serves commands while the broker is down. Until the broker answers, every publish fails as a transport failure: the entries stay `PENDING` with the error in `lastError`, no attempt is counted, the relay retries on a backoff capped at 60 s, and the outbox drains once the broker is back. `streamrune.outbox.pending`, the relay's `WARN` line and the `outbox_events` table show the backlog; health stays `UP`.
+**`LazyRabbitMqOutboxPublisher`** opens that connection and builds the `RabbitMqOutboxPublisher` on the first publish, so the application starts and serves commands while the broker is down. Until the broker answers, every publish fails as a transport failure: the entries stay `PENDING` with the error in `lastError`, no attempt is counted, the relay retries on a backoff capped at 60 s, and the outbox drains once the broker is back. `streamrune.outbox.pending`, the relay's `WARN` line and the `outbox_events` table show the backlog, and the relay's health block reads `DEGRADED`; the overall health stays `UP`.
 
 **notifications-service** is a separate Quarkus application on StreamRune's SQLite backend. It has no access to the e-shop's database — it only sees what arrives on the `streamrune.integration` queue, and keeps its own event store and read model in its own file. This is the key decoupling: the e-shop publishes integration events; downstream consumers are fully independent services. SQLite fits a service that runs as one instance and keeps only its own data; PostgreSQL fits the e-shop, which runs several. The notifications service deduplicates by `entryId` to handle at-least-once delivery.
 

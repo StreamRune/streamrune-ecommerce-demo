@@ -71,7 +71,7 @@ public class RabbitMqConfig {
   /**
    * The outbox publisher: a {@link LazyRabbitMqOutboxPublisher} that opens its own AMQP connection,
    * with the plain RabbitMQ Java client and automatic recovery switched on, on its first publish,
-   * and then publishes through a {@link RabbitMqOutboxPublisher} on a channel only it uses.
+   * and then publishes through a {@link RabbitMqOutboxPublisher} on a connection only it uses.
    *
    * <p>Nothing is opened at startup, so the application starts and serves commands while the broker
    * is down. A command's integration events wait in the outbox: each publish attempt fails with a
@@ -100,6 +100,9 @@ public class RabbitMqConfig {
    * handshake timeout. The relay's publish deadline bounds nothing while the publisher connects,
    * and the client's own 60-second connection timeout would let a broker whose packets are dropped
    * hold the relay about 70 seconds per poll cycle, with the claimed entries {@code IN_PROGRESS}.
+   * Opening a channel and each declaration wait at most {@link
+   * LazyRabbitMqOutboxPublisher#CHANNEL_RPC_TIMEOUT} (10 s) for the broker's answer; the client's
+   * default is 10 minutes.
    *
    * <p>The factory takes {@code spring.rabbitmq.host}, {@code port}, {@code username}, {@code
    * password}, {@code virtual-host} and {@code connection-timeout}, the properties Spring AMQP
@@ -138,6 +141,7 @@ public class RabbitMqConfig {
                     : LazyRabbitMqOutboxPublisher.CONNECTION_TIMEOUT)
                 .toMillis());
     factory.setHandshakeTimeout((int) LazyRabbitMqOutboxPublisher.HANDSHAKE_TIMEOUT.toMillis());
+    factory.setChannelRpcTimeout((int) LazyRabbitMqOutboxPublisher.CHANNEL_RPC_TIMEOUT.toMillis());
     // The client's default, written out because this is the whole point of a separate connection.
     factory.setAutomaticRecoveryEnabled(true);
     return new LazyRabbitMqOutboxPublisher(
@@ -150,14 +154,14 @@ public class RabbitMqConfig {
   }
 
   /**
-   * Declares the exchange, the queue and the binding on the publisher's channel, with the same
+   * Declares the exchange, the queue and the binding on the publisher's connection, with the same
    * arguments as the beans above, before its first publish. Spring AMQP declares those beans
    * lazily, when its own connection is first opened, and nothing in this application opens it
-   * before the outbox's first publish. A publish to an exchange that does not exist makes the
-   * broker close the channel, and a channel closed that way is not reopened by automatic recovery:
-   * every later publish would fail. The declarations are idempotent, and the client's topology
-   * recovery repeats them after a reconnect, so a broker that comes back without its definitions
-   * gets them again. The Quarkus and Micronaut apps declare the topology the same way.
+   * before the outbox's first publish. Until the exchange exists and the queue is bound to it, no
+   * entry can be delivered: each waits and is tried again. The declarations are idempotent, and the
+   * client's topology recovery repeats them after a reconnect, so a broker that comes back without
+   * its definitions gets them again. The Quarkus and Micronaut apps declare the topology the same
+   * way.
    */
   static void declareTopology(Channel channel) throws IOException {
     channel.exchangeDeclare(EXCHANGE, "topic", /* durable= */ true);

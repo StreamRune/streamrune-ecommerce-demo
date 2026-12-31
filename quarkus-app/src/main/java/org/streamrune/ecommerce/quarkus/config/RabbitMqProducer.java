@@ -76,7 +76,8 @@ public class RabbitMqProducer {
    * confirm mode with its listeners. A connection attempt is bounded to 10 s for the connect and 10
    * s for the handshake ({@link LazyRabbitMqOutboxPublisher#connectBound()}): the relay's deadline
    * bounds nothing while the publisher connects, and the client's own 60-second connection timeout
-   * would let a broker whose packets are dropped hold the relay about 70 seconds per cycle. The
+   * would let a broker whose packets are dropped hold the relay about 70 seconds per cycle. Opening
+   * a channel and each declaration wait at most 10 s as well, not the client's 10 minutes. The
    * 30-second confirm timeout plus the publisher's default 30-second publish-block budget give a
    * 60-second in-flight horizon, below the 2-minute claim lease of {@code
    * StreamRuneProducer#outboxStore}.
@@ -97,6 +98,8 @@ public class RabbitMqProducer {
       // Bounded: the relay's deadline bounds nothing while the publisher connects.
       factory.setConnectionTimeout((int) LazyRabbitMqOutboxPublisher.CONNECTION_TIMEOUT.toMillis());
       factory.setHandshakeTimeout((int) LazyRabbitMqOutboxPublisher.HANDSHAKE_TIMEOUT.toMillis());
+      factory.setChannelRpcTimeout(
+          (int) LazyRabbitMqOutboxPublisher.CHANNEL_RPC_TIMEOUT.toMillis());
       factory.setAutomaticRecoveryEnabled(true);
       publisher =
           new LazyRabbitMqOutboxPublisher(
@@ -111,9 +114,9 @@ public class RabbitMqProducer {
   }
 
   /**
-   * Declares the topology idempotently on the publisher's channel before its first publish, so the
-   * app can start standalone (before ops pre-creates it). The client's topology recovery repeats
-   * the declarations after a reconnect.
+   * Declares the topology idempotently on the publisher's connection before its first publish, so
+   * the app can start standalone (before ops pre-creates it). The client's topology recovery
+   * repeats the declarations after a reconnect.
    */
   static void declareTopology(Channel channel) throws IOException {
     channel.exchangeDeclare(EXCHANGE, "topic", /* durable= */ true);

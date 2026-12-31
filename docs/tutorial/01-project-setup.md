@@ -102,7 +102,7 @@ Commands enter the write side via the `CommandBus`. Interceptors run cross-cutti
 
 ## Prerequisites: Getting the StreamRune Artifacts
 
-The tutorial builds against StreamRune `1.0.0`, published to Maven Central under the group `org.streamrune`. The `mavenCentral()` repository of the root build file (Step 2) finds every StreamRune module, and the catalog entry `streamrune = "1.0.0"` (Step 0) gives every dependency declaration its version. There is nothing to clone or publish.
+The tutorial builds against StreamRune `1.1.0`, published under the group `org.streamrune` to StreamRune's own Maven repository, `https://maven.streamrune.com`. Maven Central holds StreamRune `1.0.0` and every other library of the build, but not `1.1.0`, so the root build file (Step 2) declares both repositories; its `includeGroup("org.streamrune")` makes Gradle ask StreamRune's repository for the framework's modules only. The catalog entry `streamrune = "1.1.0"` (Step 0) gives every dependency declaration its version. There is nothing to clone or publish.
 
 ---
 
@@ -154,12 +154,12 @@ Create `gradle/libs.versions.toml` with the demo's complete catalog. It holds ev
 
 ```toml
 [versions]
-# The StreamRune release, from Maven Central.
-streamrune = "1.0.0"
+# The StreamRune release, from StreamRune's own Maven repository, https://maven.streamrune.com.
+streamrune = "1.1.0"
 # Frameworks
 spring-boot = "4.2.0"
 spring-dependency-management = "1.1.7"
-quarkus = "3.40.1.1"
+quarkus = "3.40.2.1"
 micronaut = "5.2.27"
 micronaut-serde = "3.2.6"
 micronaut-test = "5.2.0"
@@ -173,13 +173,15 @@ micronaut-micrometer = "6.1.0"
 micronaut-tracing = "8.3.0"
 
 # Core
-# spring-app runs the Jackson that Spring Boot manages (2.21.8); this version reaches the shared
-# modules, quarkus-app and micronaut-app.
+# spring-app runs the Jackson that Spring Boot manages, quarkus-app the one of the Quarkus BOM (2.21.8
+# in both); this version reaches the shared modules and micronaut-app.
 jackson = "2.22.4"
 postgresql = "42.7.15"
 # Kept in step with the StreamRune framework build (Flyway 13 accepts PostgreSQL 18 without the "Flyway upgrade
 # recommended" WARN that 10.22.0 logged). The framework's event store applies its schema at startup, so no demo
-# module declares these two aliases; Flyway reaches the apps through streamrune-postgres.
+# module declares these two aliases; Flyway reaches the apps through streamrune-postgres. This is the version
+# micronaut-app runs. Spring Boot manages 12.11.0 for spring-app, and the Quarkus BOM 12.0.0 for quarkus-app and
+# notifications-service.
 flyway = "13.13.0"
 slf4j = "2.0.20"
 
@@ -203,8 +205,8 @@ jakarta-annotation = "3.0.0"
 
 # Other
 snakeyaml = "2.7"
-# Kept in step with the StreamRune framework build: streamrune-micronaut compiles against it, and
-# the Quarkus BOM manages the same version. micronaut-app's dependency-management plugin applies this
+# Kept in step with the StreamRune framework build: streamrune-micronaut compiles against it. The
+# Quarkus BOM manages 3.8.7 for quarkus-app. micronaut-app's dependency-management plugin applies this
 # version to the framework's request for Reactor too.
 reactor = "3.9.0"
 
@@ -365,6 +367,10 @@ subprojects {
 
     repositories {
         mavenCentral()
+        // StreamRune's own Maven repository. Gradle asks it for the framework's group only.
+        maven("https://maven.streamrune.com") {
+            content { includeGroup("org.streamrune") }
+        }
     }
 
     dependencies {

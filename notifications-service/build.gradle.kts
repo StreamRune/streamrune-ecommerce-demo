@@ -13,7 +13,9 @@ configure<com.diffplug.gradle.spotless.SpotlessExtension> {
 val sr = libs.versions.streamrune.get()
 
 dependencies {
-    implementation(platform(libs.quarkus.bom))
+    // Enforced: every Quarkus module runs at the version of this BOM. With a plain platform, a
+    // dependency that asks for a newer Quarkus raises some modules and leaves the others behind.
+    implementation(enforcedPlatform(libs.quarkus.bom))
 
     // StreamRune on one SQLite file: the Quarkus integration (it brings the HikariCP pool this
     // service produces as its DataSource) and the SQLite backend, which streamrune.backend=sqlite

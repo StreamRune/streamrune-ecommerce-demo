@@ -41,6 +41,7 @@ class StreamRuneHealthIT extends AbstractIntegrationTest {
         .containsExactly(
             "relay.dead-letter-retention-sweeper",
             "relay.dead-letter-retry",
+            "relay.event-notify-listen",
             "relay.inbox-retention-sweeper",
             "relay.outbox-relay",
             "relay.outbox-retention-sweeper",

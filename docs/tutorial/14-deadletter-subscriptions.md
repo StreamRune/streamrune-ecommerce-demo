@@ -10,9 +10,11 @@ Production event-driven systems fail. A downstream database is temporarily unava
 
 StreamRune gives you three choices when a projection fails to process a batch of events. You select one via `ProjectionErrorStrategy`:
 
-- **`HALT`** — the default. Stop the projection immediately and surface the error. Good for catching bugs in development, dangerous in production where a single bad event can freeze all projections.
-- **`SKIP`** — log the failure and advance the offset past the failing batch. Guarantees liveness at the cost of potentially missing events silently.
-- **`DLQ`** — write the failed batch to a `ProjectionDeadLetterStore` and continue. The projection stays live; the failed batch is recorded for later inspection and replay. A replay (`ProjectionDeadLetterReplayer`, Step 7) takes the lock a live batch of the projection takes, so the two never run at the same time, and under `TRANSACTIONAL_LOCAL` it applies a range all-or-nothing through the replay transaction's repository. It is still at-least-once, and it applies the range after the events that followed it, so `process` must tolerate re-application and an older event after a newer one. Check both before you replay into a projection: of the demo's read models, products, customers and orders tolerate re-application but not an older event after a newer one (a dead-lettered `OrderPlaced` replayed after the live runner has processed that order's `OrderConfirmed` — a no-op then, because the row did not exist — leaves the order `CREATED`), and `InventoryProjection`'s counters tolerate neither. This is the right choice for production.
+- **`HALT`** — the default. The projection retries the batch with a growing backoff and stops after 50 failures in a row, about 45 minutes; its health block then reads `DOWN`, and it goes on from the same batch after a restart. Nothing is skipped, and nothing behind the failing batch is applied either. An outage counts as well: a read-model database that stays away for longer than that stops the projection.
+- **`SKIP`** — log the failure and advance the offset past the failing batch. The projection stays live, and its read model misses the events of that batch; `streamrune.projections.skipped` counts them.
+- **`DLQ`** — write the failed batch to a `ProjectionDeadLetterStore` and continue. The projection stays live; the failed batch is recorded for later inspection and replay (`streamrune.projections.dead_lettered` counts the batches). A replay (`ProjectionDeadLetterReplayer`, Step 7) takes the lock a live batch of the projection takes, so the two never run at the same time, and under `TRANSACTIONAL_LOCAL` it applies a range all-or-nothing through the replay transaction's repository. It is still at-least-once, and it applies the range after the events that followed it, so `process` must tolerate re-application and an older event after a newer one. Check both before you replay into a projection: of the demo's read models, products, customers and orders tolerate re-application but not an older event after a newer one (a dead-lettered `OrderPlaced` replayed after the live runner has processed that order's `OrderConfirmed` — a no-op then, because the row did not exist — leaves the order `CREATED`), and `InventoryProjection`'s counters tolerate neither. This is the right choice for production.
+
+`SKIP` and `DLQ` give up on a batch only when the batch is at fault. The runner's `ProjectionErrorClassifier` decides: a row the database refuses, an event whose JSON does not bind and an exception your `process` throws are the batch's own, and the batch is skipped or dead-lettered at once. A failure that passes on its own, such as a deadlock, is retried with a backoff, up to 50 times. During an outage of the database or the key store the projection waits for as long as it lasts, so an outage never empties a read model into the dead letters.
 
 In this chapter you will see how to configure `ProjectionErrorStrategy.DLQ` on individual projections inside the `MultiProjectionRunner` with `PostgresProjectionDeadLetterStore` as the persistent store (an optional hardening step: the demo's projections keep the default `HALT`), expose dead letter entries through `AdminController` (together with the outbox's blocked `FAILED` entries and their replay/skip operations, behind an ADMIN role check), look at the command-side `DeadLetterRetryRunner`, which replays keyed failed commands on its schedule and leaves unkeyed ones to an operator, give the stock adjustment an `Idempotency-Key` so that its failures are replayed safely, and wire the saga-side dead-letter admin endpoints (list/faulted/replay/discard) built on a `SagaDeadLetterReplayer` over the saga dead-letter store of Chapter 11.
 
@@ -144,7 +146,7 @@ The bus stores the command as JSON, written by the mapper you pass to `.objectMa
 
 ### Step 3: Create the `DeadLetterRetryRunner` Bean
 
-`DeadLetterRetryRunner` polls the `DeadLetterQueue` on a virtual thread, deserializes each stored command, re-dispatches it through the `CommandBus`, and discards the entry on success. On failure it increments a DLQ attempt counter so that poison messages eventually stop being retried.
+`DeadLetterRetryRunner` polls the `DeadLetterQueue` on a virtual thread, deserializes each stored command, re-dispatches it through the `CommandBus`, and discards the entry on success. When the command fails again it increments a DLQ attempt counter so that poison messages eventually stop being retried. A replay that ends for a cause outside the command counts no attempt: the circuit breaker is open, an interceptor vetoes the command, the database or the key store does not answer, or the stored command has a field this release does not know. The entry moves behind the ones that wait and is replayed again after its backoff, so an outage uses up no entry's attempts.
 
 **Which entries the schedule replays.** A command lands in the queue because its first attempt failed on infrastructure, and the caller saw that failure. The caller may send the request again on its own, and that retry may succeed. A replay of the dead-letter entry afterwards is then a second execution of the same request: for `AdjustInventory`, which changes the stock *by* a quantity, a second, silent change of the stock. The runner cannot tell this case from a command that never ran. It can rely on one thing: the command inbox (Chapter 11, Step 6). A command the caller sent with an idempotency key keeps that key in its entry, and the runner replays it under the same key, so if the caller's own retry already ran, the inbox answers the replay with the recorded result and nothing runs twice. The default policy (`DeadLetterRetryPolicy.DEFAULT`, `UnkeyedReplay.OPERATOR_ONLY`) therefore replays on the schedule only the entries of keyed commands. The bean passes it as `.policy(DeadLetterRetryPolicy.DEFAULT)`, the policy the command bus of Step 2 answers a keyed re-send by. An entry of an unkeyed command waits for an operator, who checks whether its effect is there and then replays it on purpose or discards it (Step 5); an entry nobody decides about is removed by the retention sweeper after `streamrune.dead-letter.retention-max-age` (7 days, the inbox's window). Step 3b gives the demo's stock adjustment and shipment receipt their keys.
 
@@ -180,7 +182,7 @@ public DeadLetterRetryRunner deadLetterRetryRunner(
 
 **`inboxRetentionMaxAge` closes the window in which a key is gone.** The inbox keeps keys for `streamrune.inbox.retention-max-age`, 7 days unless configured, and then prunes them. A keyed entry first received longer ago than that may not find its key, so the inbox could not recognise the caller's retry. The runner skips such an entry on the schedule, and the operator's Retry answers `STALE_REPLAY_BLOCKED` (Step 5). `properties.inbox().retentionMaxAge()` is the value the inbox sweeper uses, so the two cannot drift apart. The framework also refuses to start when the dead-letter retention is longer than the inbox's.
 
-**`metrics`** is the framework's `StreamRuneMetrics` bean (Chapter 15). The runner reports `streamrune.dlq.pending` (entries not yet exhausted), `streamrune.dlq.awaiting_operator` (entries the schedule will never replay: unkeyed ones, and keyed ones older than the inbox window) and `streamrune.dlq.stale_replay_blocked` (operator retries refused for that age). Alert on `awaiting_operator` above zero: it is work for a person, not a fault, so it does not turn the health endpoint `DOWN`, and the person's decision — a forced replay or a discard (Step 5) — brings it down again on the next poll. **`app.dead-letter.poll-interval`** (60 seconds in `application.yml`) is how often it looks for due entries; the integration tests set it to one second. `ObjectProvider`, `StreamRuneMetrics`, `Value` and `Duration` are imported in `StreamRuneConfig` already.
+**`metrics`** is the framework's `StreamRuneMetrics` bean (Chapter 15). The runner reports `streamrune.dlq.pending` (entries not yet exhausted), `streamrune.dlq.awaiting_operator` (entries the schedule will never replay: unkeyed ones, and keyed ones older than the inbox window), `streamrune.dlq.stale_replay_blocked` (operator retries refused for that age) and `streamrune.dlq.not_counted` (replays that ended for a cause outside the command, by `command.type` and `reason`: `circuit_open`, `vetoed`, `outage`, `payload`). Alert on `awaiting_operator` above zero: it is work for a person, not a fault, so it does not turn the health endpoint `DOWN`, and the person's decision — a forced replay or a discard (Step 5) — brings it down again on the next poll. Alert on `not_counted` too when its rate stays above zero: an outage ends by itself, but a field no release knows does not, and such an entry is never exhausted. **`app.dead-letter.poll-interval`** (60 seconds in `application.yml`) is how often it looks for due entries; the integration tests set it to one second. `ObjectProvider`, `StreamRuneMetrics`, `Value` and `Duration` are imported in `StreamRuneConfig` already.
 
 `BackgroundRelayHealthContributor` (from `org.streamrune.runtime`) is the framework bean that tells the health endpoint whether each background relay is still running. The framework registers the relays it builds; this runner replaces the framework's, so the bean method registers it. The `streamRune` health component (Chapter 15) then turns `DOWN` if the runner's poll thread dies, instead of reporting `UP` while dead-letter entries stop being replayed.
 
@@ -897,6 +899,16 @@ public class AdminController {
           + " of the application dead-lettered it, and the dead-letter runner on that bus replays"
           + " it. A retry here does not run it, with or without ?force=true.";
 
+  /**
+   * Why a replay is {@code NOT_COUNTED}: it ended for a cause outside the command. The framework
+   * does not say which one in the outcome; its log line does.
+   */
+  private static final String NOT_COUNTED_MESSAGE =
+      "The replay ended for a cause outside the command, so no attempt was counted and the entry"
+          + " stays: the circuit breaker is open, an interceptor refused the command, the key store"
+          + " did not answer, the database failed for a moment, or the stored command has a field"
+          + " this release does not know. The backend's log names the cause. Retry once it is over.";
+
   private final CircuitBreakerCommandInterceptor circuitBreaker;
   private final PaymentGatewayCircuitBreaker paymentGatewayCircuitBreaker;
   private final PaymentGatewaySimulator paymentGateway;
@@ -956,9 +968,9 @@ public class AdminController {
       @PathVariable String id, @RequestParam(defaultValue = "false") boolean force) {
     requireAdmin();
     // Re-dispatch the dead-lettered command through the bus (under DLQ_REPLAY + its original
-    // request context); discarded on success, attempt count bumped on failure. A replay the inbox
-    // cannot deduplicate waits for the operator's ?force=true. A forced replay is audited first:
-    // if the audit write fails, nothing is replayed.
+    // request context); discarded on success, attempt count bumped when the command fails again. A
+    // replay the inbox cannot deduplicate waits for the operator's ?force=true. A forced replay is
+    // audited first: if the audit write fails, nothing is replayed.
     var commandId = new CommandId(id);
     if (force) {
       var entry = deadLetterQueue.find(commandId);
@@ -996,6 +1008,15 @@ public class AdminController {
           ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
               .header("Retry-After", "5")
               .body(Map.of("outcome", outcome.name()));
+      // The replay ended for a cause outside the command: an open circuit breaker, an interceptor
+      // that refused it, a key store that did not answer, a database that failed for a moment, a
+      // stored field this release does not know (NOT_COUNTED). The entry keeps its attempt count
+      // and can be replayed once the
+      // cause is over, so this is a 503 too, with the reason.
+      case NOT_COUNTED ->
+          ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+              .header("Retry-After", "5")
+              .body(Map.of("outcome", outcome.name(), "message", NOT_COUNTED_MESSAGE));
       // The command bus names the command and routes it to no decider: another bus of the
       // application dead-lettered it, and a retry here never runs it, so the answer is not a 503
       // to retry later, and not a 409, which asks the operator for a forced replay that cannot
@@ -1308,7 +1329,7 @@ public class AdminController {
 
 > The constructor also injects `PaymentGatewayCircuitBreaker` (from Chapter 12), so `/circuit-breaker` reports both the command-bus breaker (`state`) and the payment-gateway breaker (`paymentGateway`). It takes the outbox replayer as an `ObjectProvider<OutboxFailedReplayer>` rather than the replayer itself: the framework auto-configures `OutboxFailedReplayer` only while `streamrune.outbox.enabled` is `true`, so with the outbox switched off the controller still starts and the two outbox operations answer `503`.
 
-`deadLetterQueue.read(limit)` returns entries ordered newest-first. Each `DeadLetterEntry` carries the original command payload as a JSON string, the command's name (`commandType`, Step 3), error details, the number of original attempts, and the number of DLQ retry attempts so far. The `/retry` endpoint **re-dispatches the command through the bus on demand**: it calls `deadLetterRetryRunner.retry(new CommandId(id), force)`, which loads the entry, reads its command name back as a class, deserializes its command, and executes it under a `DLQ_REPLAY` marker plus the entry's original request context (correlation id, user). A guarded command such as `ShipOrder` replays too: the replay has no request for `HeaderUserRoleResolver` to read the role from, so the framework does not repeat the role check, and the command, authorized once before it was dead-lettered, runs under the dead-letter-replay system principal as the recorded user, with a `WARN` naming it (Chapter 9 explains why the resolver declares `requiresRequestContext()`). On success the entry is discarded; on failure its DLQ attempt count is incremented. The endpoint maps the runner's `RetryOutcome`:
+`deadLetterQueue.read(limit)` returns entries ordered newest-first. Each `DeadLetterEntry` carries the original command payload as a JSON string, the command's name (`commandType`, Step 3), error details, the number of original attempts, and the number of DLQ retry attempts so far. The `/retry` endpoint **re-dispatches the command through the bus on demand**: it calls `deadLetterRetryRunner.retry(new CommandId(id), force)`, which loads the entry, reads its command name back as a class, deserializes its command, and executes it under a `DLQ_REPLAY` marker plus the entry's original request context (correlation id, user). A guarded command such as `ShipOrder` replays too: the replay has no request for `HeaderUserRoleResolver` to read the role from, so the framework does not repeat the role check, and the command, authorized once before it was dead-lettered, runs under the dead-letter-replay system principal as the recorded user, with a `WARN` naming it (Chapter 9 explains why the resolver declares `requiresRequestContext()`). On success the entry is discarded; when the command fails again its DLQ attempt count is incremented. The endpoint maps the runner's `RetryOutcome`:
 
 | `RetryOutcome` | Answer | What it means |
 |---|---|---|
@@ -1320,6 +1341,7 @@ public class AdminController {
 | `READER_BEHIND` | `503` with `Retry-After: 5` | This backend's code reads the command's aggregate at an older event schema than one the aggregate holds — a backend still on the previous release during a rolling deployment of an event-schema change. Nothing was appended, and the entry keeps its attempt count, so the deployment can neither exhaust nor discard it: only the time of its last replay changes, and it is replayed again after its backoff, by the schedule or a later retry, until a backend that reads the event runs it. |
 | `UNKNOWN_COMMAND_TYPE` | `503` with `Retry-After: 5` | No command of this backend's release answers to the entry's stored command name: an entry a newer release stored, during a rolling deployment, or one of a command class renamed without keeping its stored name (Step 3c). Nothing ran, and the entry keeps its attempt count: it is replayed again after its backoff, until a backend whose release answers to the name runs it. `?force=true` changes nothing. |
 | `NOT_ROUTED` | `422` with a message | The command bus names the entry's command and routes it to no decider: another command bus of the application, over the same dead-letter queue, dead-lettered it, and the dead-letter runner on that bus replays it. Nothing ran, and the entry keeps its attempt count. A retry here never runs it, so the answer is neither a `503` to try again later nor a `409` that asks for `?force=true`. The demo has one command bus per application, so its runner never answers this. |
+| `NOT_COUNTED` | `503` with `Retry-After: 5` and a message | The replay ended for a cause outside the command: an open circuit breaker, an interceptor that refused it, a key store that did not answer, a database that failed for a moment, or a stored field this backend's release does not know. The message says that no attempt was counted and lists these causes; the backend's `WARN` line (`Not counting the DLQ replay of ...`) names the one it met. The entry keeps its attempt count and can be replayed once the cause is over. The demo keeps its dead letters in the same database as its events: while that database is down, the endpoint cannot read the entry and answers `500`, at the latest when the connection pool gives up (30 seconds in the Spring app), and the entry is unchanged. |
 | `FAILED` | `500` | The command failed again; the entry's attempt count went up. |
 | any outcome the framework adds later | `500` with the outcome's name | The `switch` ends in a `default` branch, because the framework may add outcomes in a minor release; nothing is assumed about what an unknown outcome did. |
 
@@ -1371,7 +1393,7 @@ docker compose exec -T postgres psql -U postgres -d streamrune_ecommerce \
 
 Now the keyed entry is replayed by the retry runner on its next poll (within about a minute), or at once by a plain `retry` of its `commandId`, which answers `REPLAYED`. The unkeyed one waits for you: a plain `retry` answers `409` (`NOT_DEDUPLICATED`), and the two ways out are below, with the unkeyed entry's `commandId` in place of `<commandId>`. Both leave a `DLQ_FORCED_REPLAY` or `DLQ_DISCARDED` row in `GET /api/audit/commands`.
 
-**Failures count on the command-bus breaker.** A replay goes through the command bus, so its failures count like any other command's. The two failed sends count two; one more failure opens the breaker of Chapter 12 (three failures) — a `retry` you send while the trigger is still in place, or the runner's own replay of the keyed entry if its poll comes first. Then every command, a replay included, is refused for 30 seconds — a send answers `503 CIRCUIT_BREAKER_OPEN` and leaves no entry, and a `retry` answers `500` (`FAILED`) and counts one more attempt, although the cause is gone. Read `GET /api/admin/circuit-breaker` before you retry, and wait until `state` reads `CLOSED`.
+**Failures count on the command-bus breaker.** A replay goes through the command bus, so its failures count like any other command's. The two failed sends count two; one more failure opens the breaker of Chapter 12 (three failures) — a `retry` you send while the trigger is still in place, or the runner's own replay of the keyed entry if its poll comes first. Then every command, a replay included, is refused for 30 seconds — a send answers `503 CIRCUIT_BREAKER_OPEN` and leaves no entry, and a `retry` answers `503` (`NOT_COUNTED`) with the reason and leaves the entry's attempt count as it is. `GET /api/admin/circuit-breaker` shows the breaker's `state`. Send the `retry` again after the 30 seconds: the breaker lets one command through as a probe, and closes when it succeeds.
 
 ```bash
 # An unkeyed entry: 409 and the reason
@@ -1394,7 +1416,7 @@ The `/outbox` endpoint lists `PENDING` entries with `outboxStore.findByStatus(Ou
 
 **Every route of the controller but `/health` asks for an `ADMIN`.** `requireAdmin()` is the helper Chapter 12 gave the controller: it calls `OwnerOrAdminAccess.requireAdmin` (Chapter 9), which wants an identity and the `ADMIN` role — the `role` entry of the request context's baggage, the same entry `HeaderUserRoleResolver` reads, copied by the framework filter from `X-User-Role` — and answers `403` otherwise, also to `X-User-Role: ADMIN` without `X-User-Id`. It guards the operations — `dead-letters/{id}/retry`, `DELETE dead-letters/{id}`, the three saga recovery operations (`saga-dead-letters/replay`, `saga-dead-letters/replay-all`, `sagas/faulted/resume`), `DELETE saga-dead-letters`, `payment-failure/toggle`, `payment-outage/toggle` and the two new outbox operations — and the listings too: a dead-lettered command and an outbox entry carry the payload of somebody's command or event, and the saga listings name other people's orders. One route outside this controller flips the same switch as `payment-failure/toggle`: `SagaController`'s `POST /api/saga/fulfillments/{id}/inject-failure` shorthand (Chapter 11) calls `requireAdmin` too, so the payment-failure flag cannot be flipped without the role through either route. This is the same demo shortcut Chapter 9 is honest about: the role is whatever the client claims, so the check is a stand-in for the gateway that would authenticate the caller in a real deployment — without it the chapter would teach an admin surface that lets anyone read or drop a message. The frontend already sends `X-User-Role` on every call, so the Admin page keeps working when you pick the ADMIN persona.
 
-Try it (the ids come from the `failed` listing). On a healthy application the listing is `[]`: an entry becomes `FAILED` only after the broker refused it on every attempt of the retry ladder, ten by default (Chapter 13, *When delivery fails*), and the demo's broker accepts every message, so the tutorial has no command that produces one. With an id that has no entry both operations answer `200 {"outcome":"NOT_FOUND"}`, not a `404` as the dead-letter `retry` does: the outcome is the replayer's answer, which the endpoint returns as it is. `reason` is required: an empty one is a `400`.
+Try it (the ids come from the `failed` listing). On a healthy application the listing is `[]`: an entry becomes `FAILED` only after the publisher refused that one message on every attempt of the retry ladder, ten by default (Chapter 13, *When delivery fails*), and the demo writes no message a publisher refuses, so the tutorial has no command that produces one. With an id that has no entry both operations answer `200 {"outcome":"NOT_FOUND"}`, not a `404` as the dead-letter `retry` does: the outcome is the replayer's answer, which the endpoint returns as it is. `reason` is required: an empty one is a `400`.
 
 ```bash
 curl -s -H "X-User-Id: admin-1" -H "X-User-Role: ADMIN" "http://localhost:8080/api/admin/outbox/failed" | jq .
@@ -1457,6 +1479,8 @@ import org.streamrune.core.projection.ProjectionErrorStrategy;
 import org.streamrune.core.projection.ProjectionIndex;
 import org.streamrune.core.projection.ProjectionRepository;
 import org.streamrune.core.projection.ReadModelStore;
+import org.streamrune.core.subscription.AppendSignal;
+import org.streamrune.core.subscription.StartPosition;
 import org.streamrune.core.subscription.SubscriptionConfig;
 import org.streamrune.core.subscription.SubscriptionLeadership;
 import org.streamrune.core.types.AggregateId;
@@ -1906,7 +1930,7 @@ public class StreamRuneConfig {
   }
 
   /**
-   * How often each projection reads the event store for new events: {@code
+   * How long a projection waits for an append before it reads the event store anyway: {@code
    * streamrune.polling-interval} plus up to {@code streamrune.polling-jitter} of jitter, five
    * seconds and one second unless configured. They are the two properties the framework's own
    * projection runner reads in the Quarkus and Micronaut apps; this app builds its runner itself,
@@ -1929,6 +1953,10 @@ public class StreamRuneConfig {
    * readModelStore.checkpointTarget()}, the pair of the two; the startup check verifies that every
    * {@code TRANSACTIONAL_LOCAL} projection writes to that store's repository, and each one does.
    *
+   * <p>{@code appendSignal(...)} wakes the projections when an event is appended. The bean is the
+   * framework's: on PostgreSQL it listens for the event store's {@code NOTIFY}. A projection then
+   * reads at once, and its polling interval covers a notification that got lost.
+   *
    * <p>{@code leadership(...)} gives each projection a lease named after it, the name it is
    * registered under: with more than one backend on the database one of them reads the events and
    * writes the projection's read model, and the others stand by. {@code healthContributor(...)}
@@ -1940,6 +1968,7 @@ public class StreamRuneConfig {
       EventStore eventStore,
       @Qualifier("streamRuneDefaultReadModelStore") ReadModelStore readModelStore,
       StreamRuneProperties properties,
+      AppendSignal appendSignal,
       ProductProjection productProjection,
       OrderProjection orderProjection,
       CustomerProjection customerProjection,
@@ -1951,6 +1980,7 @@ public class StreamRuneConfig {
         MultiProjectionRunner.builder()
             .eventStore(eventStore)
             .subscriptionConfig(projectionPolling(properties))
+            .appendSignal(appendSignal)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
             // Every TRANSACTIONAL_LOCAL registration below reads its checkpoint from, and commits
@@ -2229,12 +2259,19 @@ public class StreamRuneConfig {
    * {@code subscription.order-fulfillment-saga}, with its {@code role}: {@code LEADING} or {@code
    * STANDBY}.
    *
-   * <p>Uses a 500 ms polling interval (matching the Quarkus/Micronaut wiring) so that the
-   * multi-step saga chain (OrderPlaced → payment → stock → ConfirmOrder) completes well within the
-   * 15-second window that integration tests await for {@code CONFIRMED}; the interval also spaces a
-   * standby's attempts to take the lease. It depends on {@link #orderFulfillmentTimeoutRunner}, so
-   * it is closed before that runner stops: a runner that stops while this backend leads logs a
-   * warning, and closing the subscription first ends the lead.
+   * <p>{@code startAt(BEGINNING)} says where the saga begins on a database it has never run on: at
+   * the first event. Every order of this shop is the saga's to fulfill, also one stored before the
+   * saga first started. The framework asks for this decision, because a saga that begins on history
+   * sends commands for every past event.
+   *
+   * <p>An append wakes this subscription too: the framework hands its {@code AppendSignal} to every
+   * {@code SagaRunner} bean, and the subscription takes it from the runner. The polling interval of
+   * 500 ms covers a notification that got lost, and it spaces a standby's attempts to take the
+   * lease. The Quarkus and Micronaut apps wire it alike.
+   *
+   * <p>The subscription depends on {@link #orderFulfillmentTimeoutRunner}, so it is closed before
+   * that runner stops: a runner that stops while this backend leads logs a warning, and closing the
+   * subscription first ends the lead.
    */
   @Bean(destroyMethod = "close")
   @DependsOn("orderFulfillmentTimeoutRunner")
@@ -2250,6 +2287,7 @@ public class StreamRuneConfig {
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
             .sagaRunner(orderFulfillmentSagaRunner)
+            .startAt(StartPosition.BEGINNING)
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
             .build();
     subscription.start();
@@ -2277,13 +2315,15 @@ public class StreamRuneConfig {
    * payments, and the others stand by. {@code healthContributor(...)} lists it in the health
    * details with its {@code role}.
    *
-   * <p>Uses a 500 ms polling interval (matching the Quarkus/Micronaut wiring) so that the payment
-   * capture leg of the saga completes promptly.
+   * <p>{@code appendSignal(...)} wakes the subscription when an event is appended, so a payment is
+   * captured promptly. The polling interval of 500 ms covers a notification that got lost, and it
+   * spaces a standby's attempts to take the lease. The Quarkus and Micronaut apps wire it alike.
    */
   @Bean(destroyMethod = "close")
   public PollingEventSubscription paymentProcessSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       PaymentProcessManager paymentProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health) {
@@ -2293,6 +2333,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(paymentProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
@@ -2329,6 +2370,7 @@ public class StreamRuneConfig {
   public PollingEventSubscription orderCancellationSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       OrderCancellationProcessManager orderCancellationProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health) {
@@ -2339,6 +2381,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(orderCancellationProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
@@ -2363,6 +2406,7 @@ public class StreamRuneConfig {
   public PollingEventSubscription orderShipmentSubscription(
       EventStore eventStore,
       OffsetStore offsetStore,
+      AppendSignal appendSignal,
       OrderShipmentProcessManager orderShipmentProcessManager,
       ObjectProvider<SubscriptionLeadership> leadership,
       ObjectProvider<SubscriptionHealthContributor> health) {
@@ -2372,6 +2416,7 @@ public class StreamRuneConfig {
             .eventStore(eventStore)
             .offsetStore(offsetStore)
             .config(SubscriptionConfig.pollingOnly(Duration.ofMillis(500)))
+            .appendSignal(appendSignal)
             .listener(orderShipmentProcessManager)
             .leadership(leadership.getIfAvailable(() -> SubscriptionLeadership.NOOP))
             .healthContributor(health.getIfAvailable(() -> SubscriptionHealthContributor.NOOP))
@@ -2551,13 +2596,13 @@ With the application running and idle, every `last_offset` is at the head, or on
 
 ## What We Learned
 
-**`ProjectionErrorStrategy`** is an enum with three values: `HALT`, `SKIP`, and `DLQ`. It is set per projection with `MultiProjectionRunner.builder().register(name, projection, strategy, mode, target)`; the demo registers every projection with `HALT`, the default. The choice is a tradeoff between fail-fast safety and production liveness.
+**`ProjectionErrorStrategy`** is an enum with three values: `HALT`, `SKIP`, and `DLQ`. It is set per projection with `MultiProjectionRunner.builder().register(name, projection, strategy, mode, target)`; the demo registers every projection with `HALT`, the default. `HALT` keeps the read model complete and lets it fall behind; `SKIP` and `DLQ` keep it moving and leave out a batch that is itself at fault. An outage never makes them give up a batch.
 
 **`ProjectionDeadLetterStore`** is the interface for persisting failed projection batches. `PostgresProjectionDeadLetterStore` is the durable implementation backed by a `projection_dead_letters` table. Each `ProjectionDeadLetterEntry` carries the projection name, the global offset range of the failed batch, the event count, the exception class and message, the consecutive error count at the time of failure, and the timestamp.
 
 **`DeadLetterQueue`** is the interface for storing failed commands. `PostgresDeadLetterQueue` is the Postgres implementation. It is separate from `ProjectionDeadLetterStore` because commands and projection batches are different units of failure: a command lands in the queue because an infrastructure error failed it (a rejection by the aggregate is never recorded); a projection batch fails because the read-side handler threw. The command bus writes to the queue only when it is built with `.deadLetterQueue(...)`, and it stores the command record as JSON through the mapper given to `.objectMapper(...)`. Use `DeadLetterRetryRunner.createObjectMapper(cryptoEngine)` on both the bus and the runner, so a command's `@Encrypted` fields are stored as ciphertext and are erased with the customer.
 
-**`DeadLetterRetryRunner`** polls the `DeadLetterQueue` on a virtual thread. For each retryable entry it reads the command's stored name back as a class through the registry of the command bus it replays on (`commandTypes()`), deserializes the command, re-dispatches it through the `CommandBus`, and discards the entry on success. On failure it increments `dlqAttempts`. Once `dlqAttempts` reaches the policy's `maxRetries`, the entry is either discarded (if `discardAfterMaxRetries` is true) or left in place as a permanent record of a poison message. The default policy (`DeadLetterRetryPolicy.DEFAULT`) retries up to five times with exponential backoff, does **not** auto-discard, and replays on its schedule only entries whose command ran under an idempotency key (`UnkeyedReplay.OPERATOR_ONLY`): a keyed replay is deduplicated by the command inbox against the caller's own retry, an unkeyed one could be a second execution. An unkeyed entry waits for an operator, who replays it (`retry(commandId, true)`) when its effect is missing or discards it (`deadLetterQueue.discard(commandId)`) when it is present, each decision audited before it is acted on; a keyed entry older than the inbox window (`inboxRetentionMaxAge`) is refused as `STALE_REPLAY_BLOCKED` until forced. `streamrune.dlq.awaiting_operator` counts the entries waiting for a person.
+**`DeadLetterRetryRunner`** polls the `DeadLetterQueue` on a virtual thread. For each retryable entry it reads the command's stored name back as a class through the registry of the command bus it replays on (`commandTypes()`), deserializes the command, re-dispatches it through the `CommandBus`, and discards the entry on success. When the command fails again it increments `dlqAttempts`; a replay that ends for a cause outside the command (`RetryOutcome.NOT_COUNTED`) does not count. Once `dlqAttempts` reaches the policy's `maxRetries`, the entry is either discarded (if `discardAfterMaxRetries` is true) or left in place as a permanent record of a poison message. The default policy (`DeadLetterRetryPolicy.DEFAULT`) retries up to five times with exponential backoff, does **not** auto-discard, and replays on its schedule only entries whose command ran under an idempotency key (`UnkeyedReplay.OPERATOR_ONLY`): a keyed replay is deduplicated by the command inbox against the caller's own retry, an unkeyed one could be a second execution. An unkeyed entry waits for an operator, who replays it (`retry(commandId, true)`) when its effect is missing or discards it (`deadLetterQueue.discard(commandId)`) when it is present, each decision audited before it is acted on; a keyed entry older than the inbox window (`inboxRetentionMaxAge`) is refused as `STALE_REPLAY_BLOCKED` until forced. `streamrune.dlq.awaiting_operator` counts the entries waiting for a person.
 
 **Stored names** are chosen once and outlive the release that wrote them: a command's name, which the command bus gives it (the simple class name unless `CommandNames` names it) and the inbox, the dead-letter queue and the audit log store; the saga's name, which `sagaType()` declares; the event and state names of the event type registry. A renamed command class keeps its stored name through `CommandNames.name(...)`, and the stored-names tests of Step 3c fail on a rename that would change one.
 

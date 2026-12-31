@@ -563,7 +563,7 @@ public class StreamRuneFactory {
    * runner carries {@code @Requires(missingBeans = DeadLetterRetryRunner.class)}, so it is not
    * built, and the framework's {@code StreamRuneLifecycle} starts only the runner it built itself.
    * {@link EcommerceSubscriptionLifecycle} starts this one on {@link StartupEvent} and closes it on
-   * shutdown.
+   * {@code ShutdownEvent}.
    *
    * <p>The framework's command bus writes each entry with {@link
    * DeadLetterRetryRunner#createObjectMapper(org.streamrune.core.crypto.CryptoEngine)}, which

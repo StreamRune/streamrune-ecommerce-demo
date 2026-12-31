@@ -183,6 +183,28 @@ test.describe("Admin page — dead-letter Retry", () => {
     expect(sent).toHaveLength(1);
   });
 
+  test("a 503 NOT_COUNTED shows the backend's reason", async ({ page }) => {
+    const sent = await deadLetterRetries(page, (route) =>
+      json(
+        route,
+        503,
+        {
+          outcome: "NOT_COUNTED",
+          message:
+            "The replay ended for a cause outside the command, so no attempt was counted and the entry stays",
+        },
+        { "Retry-After": "5" }
+      )
+    );
+    await page.goto("/admin");
+    await page.getByRole("button", { name: "Retry" }).click();
+
+    await expect(page.getByText(/cause outside the command, so no attempt was counted/)).toBeVisible();
+    await expect(page.getByText(/The backend is busy/)).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toBeHidden();
+    expect(sent).toHaveLength(1);
+  });
+
   test("a 422 NOT_ROUTED says another command bus replays the entry", async ({ page }) => {
     const sent = await deadLetterRetries(page, (route) =>
       json(route, 422, {

@@ -10,6 +10,7 @@ dependencies {
     implementation(libs.jackson.databind)
 
     testImplementation(libs.assertj.core)
+    testImplementation(libs.awaitility)
     testImplementation("org.streamrune:streamrune-test:$sr")
     testImplementation("org.streamrune:streamrune-runtime:$sr")
 }

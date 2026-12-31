@@ -32,8 +32,10 @@ Where each topic is written down:
 
 ## 2. Build and test
 
-**The framework comes from Maven Central.** The demo compiles against the StreamRune release
-`gradle/libs.versions.toml` names (`1.0.0`). Trying an unreleased framework change is a local,
+**The framework comes from StreamRune's own Maven repository**, `https://maven.streamrune.com`. The
+root `build.gradle.kts` declares it beside Maven Central, for the group `org.streamrune` only, and no
+other build file declares a repository. The demo compiles against the StreamRune release
+`gradle/libs.versions.toml` names (`1.1.0`). Trying an unreleased framework change is a local,
 uncommitted setup (CONTRIBUTING.md, "Trying an unreleased framework change").
 
 The build uses a Java 25 toolchain that Gradle finds among the installed JDKs and does not download,
@@ -74,7 +76,7 @@ In `frontend/`, after `npm ci`:
 - **CI.** The required checks of a pull request are `Spring backend integration tests`,
   `Quarkus backend integration tests`, `Micronaut backend integration tests`, `Shared module tests`
   (which also runs `spotlessCheck` and the docs tests) and `dco`. CI builds against the StreamRune
-  release from Maven Central, the version `gradle/libs.versions.toml` names. The
+  release from `https://maven.streamrune.com`, the version `gradle/libs.versions.toml` names. The
   other jobs and workflows run the README's run paths (Docker Compose, `bootRun`, the live
   Playwright suite), the mocked Playwright suite and the native-image smoke test.
 

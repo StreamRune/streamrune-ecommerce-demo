@@ -53,10 +53,11 @@ import org.testcontainers.rabbitmq.RabbitMQContainer;
  * suite's PostgreSQL, so no entry another class wrote is waiting in its outbox. The app must answer
  * {@code /health} with {@code UP} and accept a command whose event the outbox carries. The entry
  * stays {@code PENDING}: the relay's attempt fails as a transport failure, recorded in {@code
- * last_error} and not counted in {@code attempts}, the relay stays alive and {@code UP}, and {@code
- * streamrune.outbox.pending} counts the entry. Then RabbitMQ starts on that very port, and the
- * entry is delivered and reaches the queue once. The store counts the delivery itself as the
- * entry's one attempt; a refused attempt counted against the entry would show above it.
+ * last_error} and not counted in {@code attempts}, the relay stays alive and reads {@code
+ * DEGRADED}, and {@code streamrune.outbox.pending} counts the entry. Then RabbitMQ starts on that
+ * very port, and the entry is delivered and reaches the queue once. The store counts the delivery
+ * itself as the entry's one attempt; a refused attempt counted against the entry would show above
+ * it.
  *
  * <p>The relay retries a transport failure on a backoff that grows towards 60 seconds while the
  * failures last, so the delivery after the broker starts waits for the entry's next attempt, which
@@ -217,12 +218,10 @@ class OutboxBrokerDownStartupIT implements TestPropertyProvider {
               assertThat(row.attempts()).as("a transport failure is not counted").isZero();
             });
 
-    ComponentHealth relay =
-        relayHealth.components().stream()
-            .filter(component -> "outbox-relay".equals(component.name()))
-            .findFirst()
-            .orElseThrow();
-    assertThat(relay.status()).isEqualTo(BackgroundRelayHealthContributor.Status.UP);
+    ComponentHealth relay = outboxRelay();
+    assertThat(relay.status()).isEqualTo(BackgroundRelayHealthContributor.Status.DEGRADED);
+    assertThat(relay.details())
+        .containsEntry("deliveries", "the last batch failed on the transport; its entries wait");
     assertThat(relay.started()).isTrue();
     assertThat(relay.alive()).isTrue();
     assertThat(relay.consecutiveFailures()).isZero();
@@ -251,6 +250,16 @@ class OutboxBrokerDownStartupIT implements TestPropertyProvider {
     assertThat(messagesWithId(delivered.entryId()))
         .as("the broker received the entry once")
         .isEqualTo(1);
+    assertThat(outboxRelay().status())
+        .as("a delivery ends the degraded state")
+        .isEqualTo(BackgroundRelayHealthContributor.Status.UP);
+  }
+
+  private ComponentHealth outboxRelay() {
+    return relayHealth.components().stream()
+        .filter(component -> "outbox-relay".equals(component.name()))
+        .findFirst()
+        .orElseThrow();
   }
 
   private record OutboxRow(String entryId, String status, int attempts, String lastError) {}
