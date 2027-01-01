@@ -35,7 +35,7 @@ Where each topic is written down:
 **The framework comes from StreamRune's own Maven repository**, `https://maven.streamrune.com`. The
 root `build.gradle.kts` declares it beside Maven Central, for the group `org.streamrune` only, and no
 other build file declares a repository. The demo compiles against the StreamRune release
-`gradle/libs.versions.toml` names (`1.1.0`). Trying an unreleased framework change is a local,
+`gradle/libs.versions.toml` names (`1.1.1`). Trying an unreleased framework change is a local,
 uncommitted setup (CONTRIBUTING.md, "Trying an unreleased framework change").
 
 The build uses a Java 25 toolchain that Gradle finds among the installed JDKs and does not download,
